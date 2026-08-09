@@ -296,9 +296,23 @@ save_state() {
 		warn "durum dizini yok ($STATE_DIR) — renk boot'ta korunmayacak. Çözüm: sudo ./install.sh"
 		return 0
 	fi
+	# '>' sembolik linki takip eder ve link sarkıyorsa hedefi OLUŞTURUR. cmd_save'de
+	# bu korunuyordu, burada değildi: $STATE_DIR 'video' grubuna yazılabilir olduğu
+	# için grup üyesi biri 'color' henüz yokken oraya link koyabiliyor, sonraki
+	# 'sudo rgb red' onu root olarak keyfi bir dosyaya yazıyordu. Ölçüldü: sarkan
+	# linkte hedef oluşturuldu ve aşağıdaki chmod onu 0664 yaptı — yani koruma
+	# eksikliği yeni chmod ile birlikte daha da kötüleşiyordu.
+	if [[ -L $STATE_FILE ]]; then
+		warn "kayıtlı renk dosyası bir sembolik link ($STATE_FILE) — yazılmadı. Silip tekrar dene."
+		return 0
+	fi
 	local existed=1
 	[[ -e $STATE_FILE ]] || existed=0
-	printf '%s\n' "$1" >"$STATE_FILE" 2>/dev/null \
+	# Yönlendirme küme parantezi içinde: bash yönlendirmeleri soldan sağa işlediği
+	# için '>"$STATE_FILE" 2>/dev/null' biçiminde hata mesajı 2>/dev/null henüz
+	# devreye girmeden basılıyordu. Kullanıcı önce ham 'line 301: ... Permission
+	# denied', sonra bizim Türkçe uyarımızı görüyordu.
+	{ printf '%s\n' "$1" >"$STATE_FILE"; } 2>/dev/null \
 		|| warn "renk kaydedilemedi ($STATE_FILE) — boot'ta korunmayacak"
 	# Dosyayı bu çağrı oluşturduysa gruba da yazma ver. Aksi halde tek bir
 	# 'sudo rgb kırmızı' dosyayı root:root 0644 bırakıyor ve normal kullanıcı bir
@@ -656,7 +670,7 @@ DİĞER
   $PROG status --json          makine okunur durum + profiller (rgb-gui bunu kullanır)
   $PROG restore [--wait]       kayıtlı rengi uygula (systemd bunu kullanır)
   $PROG help | -h | --help     bu yardım
-  $PROG --version              sürüm ($VERSION)
+  $PROG --version | -V         sürüm ($VERSION)
 
 KISALTMALAR
   $PROG ls = list      $PROG bri = brightness      $PROG rm = delete
@@ -667,7 +681,8 @@ ORTAM DEĞİŞKENİ
                                yüklenmesini istediğin rengi bu değişkensiz uygula.
 
 Not: renk yazıldığında lamba sönükse otomatik açılır — aksi halde hiçbir şey
-olmamış gibi görünür (brightness=0 iken renk görünmez).
+olmamış gibi görünür (brightness=0 iken renk görünmez). İki istisna: '$PROG 0 0 0'
+açmaz (siyahta görünecek renk yok) ve RGB_NO_SAVE=1 açmaz (önizleme kalıcı olmamalı).
 EOF
 }
 

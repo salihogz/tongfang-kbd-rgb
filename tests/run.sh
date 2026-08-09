@@ -18,6 +18,12 @@ trap 'rm -rf "$TMP"' EXIT
 export RGB_LED="$TMP/led" RGB_STATE_DIR="$TMP/state"
 # UPower yolunu kapat: sahte LED'de zaten devreye girmiyor ama testler gerçek
 # D-Bus'a bağlı olmasın.
+# gdbus'u gerçekten devre dışı bırak. Eskiden $TMP/bin hiç oluşturulmuyordu, yani
+# bu satır etkisizdi: testler yalnızca set_brightness_raw'daki "LED gerçek mi"
+# kontrolü sayesinde D-Bus'a gitmiyordu — yani yanlış sebeple güvendeydi.
+mkdir -p "$TMP/bin"
+printf '#!/bin/sh\nexit 1\n' >"$TMP/bin/gdbus"
+chmod 0755 "$TMP/bin/gdbus"
 export PATH="$TMP/bin:$PATH"
 
 PASS=0 FAIL=0
@@ -152,6 +158,22 @@ chmod 0600 "$TMP/state/color"
 "$RGB" blue >/dev/null 2>&1
 check "var olan renk dosyasının modu korunur" "600" "$(stat -c '%a' "$TMP/state/color")"
 
+# '>' sembolik linki takip eder ve sarkan linkte hedefi OLUŞTURUR. cmd_save'de bu
+# korunuyordu, save_state'te değildi: /var/lib/rgb 'video' grubuna yazılabilir
+# olduğu için grup üyesi biri 'color' yokken link koyabiliyor, sonraki
+# 'sudo rgb red' onu root olarak keyfi bir dosyaya yazıyordu.
+reset_led
+ln -s "$TMP/kurban_renk" "$TMP/state/color"
+"$RGB" red >/dev/null 2>&1
+check "save_state sarkan linkte hedef oluşturmaz" "yok" \
+	"$( [[ -e $TMP/kurban_renk ]] && echo var || echo yok )"
+reset_led
+printf 'dokunma\n' >"$TMP/kurban_renk2"
+ln -s "$TMP/kurban_renk2" "$TMP/state/color"
+"$RGB" red >/dev/null 2>&1
+check "save_state var olan linki takip etmez" "dokunma" "$(cat "$TMP/kurban_renk2")"
+reset_led
+
 # 0 0 0 sessizce kabul edilirse klavye kapkaranlık ama status '%100' der.
 reset_led
 check "0 0 0 uyarı basar" "uyarı-var" \
@@ -192,7 +214,7 @@ printf '0\n' >"$TMP/led/brightness"
 check_rc "büyük LED'de load kendi profilini kabul eder" 0 "$RGB" load buyuk
 check "büyük LED'de load parlaklığı uygular" "900" "$(cat "$TMP/led/brightness")"
 # Sınırın üstü hâlâ reddedilmeli.
-printf '1001 1 2 3\n' >"$TMP/state/profiles/asiri"
+printf '1 2 3 1001\n' >"$TMP/state/profiles/asiri"
 check_rc "LED_MAX üstü parlaklık reddedilir" 1 "$RGB" load asiri
 reset_led
 
@@ -270,10 +292,20 @@ reset_led
 printf '1],"pwn":[9 2 3\n' >"$TMP/led/multi_intensity"
 check_rc "bozuk multi_intensity reddedilir" 1 "$RGB" status --json
 
-# $LED içindeki kontrol karakteri JSON'u geçersiz kılıyordu.
-mkdir -p "$TMP/le d"; reset_led
+reset_led
 check_rc "status --json fazla argümanı reddeder" 1 "$RGB" status --json fazla
 check_rc "status bilinmeyen seçeneği reddeder"   1 "$RGB" status --jsonn
+
+# $LED yolundaki kontrol karakteri JSON'u geçersiz kılıyordu (json_escape'in \uXXXX
+# dalı). Eskiden burada yalnızca kullanılmayan bir 'mkdir' vardı; yorum bir testi
+# anlatıyordu ama test yoktu.
+CRLED="$TMP/kontrol"$'\n'"karakter"
+mkdir -p "$CRLED"
+cp "$TMP/led/max_brightness" "$TMP/led/brightness" "$TMP/led/multi_index" \
+   "$TMP/led/multi_intensity" "$CRLED/"
+check "kontrol karakterli LED yolu geçerli JSON verir" "ok" \
+	"$(RGB_LED="$CRLED" "$RGB" status --json \
+		| python3 -c 'import json,sys; json.load(sys.stdin); print("ok")' 2>/dev/null)"
 
 reset_led
 check "JSON sürüm alanı taşır" "1.1.0" \

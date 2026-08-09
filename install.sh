@@ -78,27 +78,23 @@ install -d -o root -g video -m 3775 /var/lib/rgb /var/lib/rgb/profiles
 # Daha önce 'sudo rgb ...' çalıştırılmışsa kayıtlı renk/profiller root:root 0644
 # kalmış olabilir; o durumda kullanıcı bir daha renk kaydedemiyor ve gördüğü tek
 # şey "renk kaydedilemedi" uyarısı oluyor. Kurulum bunu onarıyor.
-for f in /var/lib/rgb/color /var/lib/rgb/profiles/*; do
-	[[ -f $f && ! -L $f ]] || continue
-	chown root:video "$f" && chmod 0664 "$f"
-done
+#
+# Sahip root DEĞİL, hedef kullanıcı olmalı. Sticky bit'te dosyayı yalnızca sahibi
+# silebilir: 'chown root:video' yapan bir önceki sürüm, kullanıcının kendi
+# kaydettiği profilleri bile silinemez hale getiriyordu ('rgb delete' -> EPERM) ve
+# 'sudo ./install.sh' her çalıştığında hepsini yeniden bu duruma sokuyordu.
+# SUDO_USER yoksa (doğrudan root kabuğu) sahipliğe hiç dokunmuyoruz — kimin adına
+# hareket edeceğimizi bilmiyoruz, yanlış tahmin dosyayı erişilemez yapar.
+if [[ -n ${SUDO_USER:-} ]]; then
+	for f in /var/lib/rgb/color /var/lib/rgb/profiles/*; do
+		[[ -f $f && ! -L $f ]] || continue
+		# '|| true': tek bir onarılamayan dosya (ör. immutable) tüm kurulumu
+		# udev/systemd adımlarına varmadan düşürmesin.
+		chown "$SUDO_USER:video" "$f" 2>/dev/null || true
+		chmod 0664 "$f" 2>/dev/null || true
+	done
+fi
 say "/var/lib/rgb  (grup: video, setgid+sticky)"
-
-echo "==> udev kuralı"
-# Eski adı temizle: '99-z-' öneki tuxedo kuralından sonra çalışmak için geldi
-# (gerekçe kural dosyasının içinde). İki kopya kalırsa chgrp iki kez çalışır ve
-# hangisinin geçerli olduğu belirsizleşir.
-rm -f /etc/udev/rules.d/99-rgb-kbd-backlight.rules
-install -Dm644 "$SRC/udev/99-z-rgb-kbd-backlight.rules" \
-	/etc/udev/rules.d/99-z-rgb-kbd-backlight.rules
-udevadm control --reload
-udevadm trigger --subsystem-match=leds --action=change
-# 'settle' bir bekleme, bir güvence değil: kural henüz uygulanmamışsa aşağıdaki
-# stat yanlış izinleri gösterir ama kurulum yine de tamamlanmalı. set -e altında
-# zaman aşımı dönüşü tüm kurulumu düşürüyordu.
-udevadm settle || true
-say "izinler: $(stat -Lc '%U:%G %a' "$LED/multi_intensity") multi_intensity"
-say "izinler: $(stat -Lc '%U:%G %a' "$LED/brightness") brightness"
 
 echo "==> systemd üniteleri"
 install -Dm644 "$SRC/systemd/rgb-restore.service" /etc/systemd/system/rgb-restore.service
@@ -107,6 +103,28 @@ install -Dm644 "$SRC/README.md" /usr/local/share/doc/rgb/README.md
 systemctl daemon-reload
 systemctl enable rgb-restore.service rgb-resume.service >/dev/null
 say "rgb-restore.service ve rgb-resume.service etkin"
+
+echo "==> udev kuralı"
+# systemd ünitelerinden SONRA kuruluyor, bilerek: kural ENV{SYSTEMD_WANTS} ile
+# rgb-restore.service'i istiyor. Ters sırada 'udevadm' bir hata verirse (chroot,
+# konteyner, pacman hook) script 'set -e' ile ölüyor ve geriye kural kurulmuş ama
+# ünite kurulmamış bir sistem kalıyordu: her boot'ta "unit not found".
+#
+# Eski adı temizle: '99-z-' öneki tuxedo kuralından sonra çalışmak için geldi
+# (gerekçe kural dosyasının içinde). İki kopya kalırsa chgrp iki kez çalışır ve
+# hangisinin geçerli olduğu belirsizleşir.
+rm -f /etc/udev/rules.d/99-rgb-kbd-backlight.rules
+install -Dm644 "$SRC/udev/99-z-rgb-kbd-backlight.rules" \
+	/etc/udev/rules.d/99-z-rgb-kbd-backlight.rules
+# Bu üçü de 'best effort': kural dosyası diske yazıldı, en kötü ihtimalle bir
+# sonraki boot'ta devreye girer. Yarım kurulum bırakmaktansa uyarıp devam et.
+udevadm control --reload || say "UYARI: 'udevadm control --reload' başarısız — kural bir sonraki boot'ta etkin olacak"
+udevadm trigger --subsystem-match=leds --action=change || say "UYARI: 'udevadm trigger' başarısız"
+# 'settle' bir bekleme, bir güvence değil: kural henüz uygulanmamışsa aşağıdaki
+# stat yanlış izinleri gösterir ama kurulum yine de tamamlanmalı.
+udevadm settle || true
+say "izinler: $(stat -Lc '%U:%G %a' "$LED/multi_intensity") multi_intensity"
+say "izinler: $(stat -Lc '%U:%G %a' "$LED/brightness") brightness"
 
 echo "==> Kurulum sonrası kendi kendine test"
 # Kurulumun gerçekten çalıştığını iddia etmeden önce doğrula: yazma iznini

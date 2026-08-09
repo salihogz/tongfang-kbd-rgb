@@ -83,6 +83,13 @@ sırayı değiştirirse renkler yer değiştirmesin diye (`order_channels` / `re
 Araştırma sırasında bu, "renk çalışmıyor" sanılmasına yol açtı; oysa renk yazılmıştı,
 lamba sönüktü. Bu yüzden `apply_color` lamba sönükse otomatik olarak açar.
 
+İki istisnası var, ikisi de sonradan eklendi ve `tests/run.sh` ile korunuyor:
+
+| Durum | Neden açmıyoruz |
+|---|---|
+| renk `0 0 0` | Siyahta görünecek renk yok; açmak yalnızca `brightness`'ı 255'e çekip GNOME kaydırıcısını sönük bir klavyede %100'e taşıyordu (§4'teki senkronu koparan tam olarak buydu) |
+| `RGB_NO_SAVE=1` | Önizleme hiçbir şeyi kalıcı kılmamalı; açma kararı sürüklemeyi bırakma anındaki çağrının (§7) |
+
 ## 4. Kim neyin sahibi — parlaklık vs renk
 
 Bu, tasarımın en önemli kararı.

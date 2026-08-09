@@ -76,7 +76,7 @@ rejected: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 Tongfang GM5TG0O tabanlı laptopların (Monster Abra A5 V17.3 ve akrabaları) klavye RGB
 aydınlatmasını Linux'ta kontrol eden küçük bir CLI — ve isteğe bağlı bir GTK4 arayüzü.
 CLI paket bağımlılığı istemez: bash, udev, systemd. (Çalışırken yalnızca coreutils'ten
-`sort`/`od`/`tr` ve — varsa — glib'in `gdbus`'ını kullanır. `gdbus` yoksa parlaklık
+`sort`/`od`/`tr`/`mkdir`/`chmod`/`rm`/`sleep` ve — varsa — glib'in `gdbus`'ını kullanır. `gdbus` yoksa parlaklık
 sysfs'e yazılarak ayarlanır, sadece GNOME kaydırıcısı senkron kalmaz.)
 
 Kernel'in `/sys/class/leds/rgb:kbd_backlight` arayüzünü kullanır; ACPI/EC register'larına
@@ -129,12 +129,17 @@ rgb list                # tüm renk adları + profiller
 Lamba sönükken renk verirsen **otomatik açılır**. (Aksi halde komut çalışır ama hiçbir
 şey olmaz — `brightness=0` iken renk görünmez.)
 
+İki istisna: `rgb 0 0 0` açmaz (siyahta görünecek renk zaten yok, lambayı açmak
+GNOME kaydırıcısını sönük bir klavyede %100'e taşırdı) ve `RGB_NO_SAVE=1` ile
+çalışan önizleme adımları açmaz (yarıda bırakılan bir sürükleme parlaklığı kalıcı
+değiştirmesin diye).
+
 ### Parlaklık
 
 ```bash
 rgb on / rgb off
 rgb brightness 60       # yüzde
-rgb brightness max
+rgb brightness max      # min de var
 rgb brightness +10      # göreli
 ```
 
@@ -160,7 +165,9 @@ rgb delete gaming
 rgb                     # rgb status ile aynı
 rgb status --json       # makine okunur: renk, parlaklık, kanal sırası, profiller
 rgb help                # tüm komutlar
-rgb --version
+rgb --version           # -V de olur
+rgb restore             # /var/lib/rgb/color'daki rengi tekrar uygula
+rgb restore --wait      # LED belirene kadar bekle (systemd üniteleri bunu kullanır)
 ```
 
 Kısaltmalar: `ls` = `list`, `bri` = `brightness`, `rm` = `delete`.
@@ -181,7 +188,7 @@ Uygulama menüsünde **Klavye RGB**, terminalden `rgb-gui`.
 ```
 ┌─ Klavye RGB ──────────────────┐
 │   ton + doygunluk çarkı  │koyuluk│
-│   #ff7b1e     255 120 30      │
+│   #ff7b1e     255 123 30      │
 │   Lamba parlaklığı ──●── %70  │
 │   Hazır renkler  ■■■■■■■■  🎲 │
 │   Profiller: gaming / gece    │
