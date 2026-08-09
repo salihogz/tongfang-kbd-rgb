@@ -207,17 +207,39 @@ atılır). Bu adımlar `RGB_NO_SAVE=1` ile çalışır ve `/var/lib/rgb/color`'a
 sürükleme boot'ta geri yüklenecek renk olmamalı. Fare bırakıldığında komut bir kez
 daha, bu kez değişkensiz çalışır — kayıt orada olur.
 
-### İki farklı "parlaklık"
+### Ton çubuğu neden HSV "value" değil
 
-Arayüzde bilerek iki ayrı kontrol var ve etiketleri buna göre seçildi:
+İlk sürümde çarkın yanındaki çubuk saf HSV *value* idi: aşağı çekmek `multi_intensity`'yi
+ölçekliyordu. Kullanıcı "bozuk, parlaklık gibi davranıyor" diye bildirdi ve haklıydı —
+bu LED'de iki şey fiziksel olarak aynı sonucu veriyor:
 
-| Kontrol | Yazdığı yer | Sahibi |
+```
+51 0 0   @ brightness 255      ≈      255 0 0  @ brightness 51
+```
+
+Yani çubuk, lamba parlaklığı kaydırıcısının pahalı bir tekrarıydı. Ölçümle doğrulandı
+ki çubuk `brightness`'a hiç dokunmuyordu; sorun kodda değil tasarımdaydı.
+
+Şimdiki çubuk **ortalanmış bir açık/koyu rampası**:
+
+| Konum | Ne yapar | HSV ekseni |
 |---|---|---|
-| çarkın yanındaki "koyuluk" (HSV value) | `multi_intensity` | bu araç |
-| "Lamba parlaklığı" | `brightness` (UPower üzerinden) | GNOME + systemd-backlight |
+| orta | çarkın verdiği rengin kendisi | — |
+| yukarı | beyaza doğru — aynı tonun daha soluğu | doygunluk ↓ |
+| aşağı | siyaha doğru — aynı tonun daha koyusu | değer ↓ |
 
-İkisi de algılanan parlaklığı değiştirir; karıştırılırsa kullanıcı neden iki kontrol
-olduğunu anlamaz. §4'teki sahiplik tablosunun arayüzdeki karşılığıdır.
+İki yön iki farklı eksene gidiyor, çünkü "daha açık" doygunluk düşürmek, "daha koyu"
+değer düşürmek demek. Bu, parlaklığın yapamadığı şeyi yapıyor: parlaklık tüm rengi
+ölçekler, doygunluk ise rengi beyaza yaklaştırır — `255 128 128` hiçbir parlaklık
+ayarıyla `255 0 0`'dan elde edilemez.
+
+`compose_tone` / `decompose_tone` çifti bunun ileri ve geri dönüşümü; gidiş-dönüş
+76 368 renklik örneklemde sapmasız. Ters dönüşüm `v == 1` durumunda belirsiz
+(doygunluğu hem çarkın yarıçapı hem çubuğun üst yarısı düşürebilir); orada çubuk
+ortada varsayılıyor, böylece dışarıdan gelen renk çarkta doğru noktada görünüyor.
+
+Geriye tek bir "ne kadar parlak" kontrolü kalıyor — "Lamba parlaklığı" — ve o
+`brightness`'a, yani §4'teki tabloda GNOME + systemd-backlight'a ait olan değere yazıyor.
 
 ### Çark ve çubuk klavyeyle de kullanılır
 

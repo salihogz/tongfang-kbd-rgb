@@ -187,7 +187,9 @@ Uygulama menüsünde **Klavye RGB**, terminalden `rgb-gui`.
 
 ```
 ┌─ Klavye RGB ──────────────────┐
-│   ton + doygunluk çarkı  │koyuluk│
+│   ton + doygunluk çarkı  │ açık  │
+│                          │ ▬ton▬ │
+│                          │ koyu  │
 │   #ff7b1e     255 123 30      │
 │   Lamba parlaklığı ──●── %70  │
 │   Hazır renkler  ■■■■■■■■  🎲 │
@@ -195,9 +197,12 @@ Uygulama menüsünde **Klavye RGB**, terminalden `rgb-gui`.
 └───────────────────────────────┘
 ```
 
-- **Çark** tonu ve doygunluğu, yanındaki **koyuluk** çubuğu rengin kendi değerini
-  (`multi_intensity`) belirler. Alttaki **lamba parlaklığı** ise donanım parlaklığı
-  (`brightness`) — GNOME'un klavye kaydırıcısıyla aynı şey, iki yönlü senkron.
+- **Çark** tonu ve doygunluğu seçer. Yanındaki **ton çubuğu** o rengin açık/koyu
+  tonunu verir: tam ortası çarkın seçtiği renk, yukarısı beyaza doğru (daha soluk),
+  aşağısı siyaha doğru (daha koyu). Alttaki **lamba parlaklığı** ise donanım
+  parlaklığı (`brightness`) — GNOME'un klavye kaydırıcısıyla aynı şey, iki yönlü
+  senkron. Çubuk parlaklığa dokunmaz; parlaklığın yapamadığını yapar
+  (`255 128 128` gibi soluk bir kırmızıyı hiçbir parlaklık ayarı üretemez).
 - Çarkı sürüklerken klavye canlı takip eder. Ara adımlar diske yazılmaz; kalıcı kayıt
   yalnızca fareyi bıraktığında olur.
 - Fare şart değil: Tab ile çarka ya da koyuluk çubuğuna geç, ok tuşlarıyla ayarla

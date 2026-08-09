@@ -47,7 +47,7 @@ BRI_ECHO_GUARD_US = 500_000
 KEY_COMMIT_MS = 300
 
 WHEEL_SIZE = 236
-VALUE_BAR_W = 34
+TONE_BAR_W = 34
 SWATCH_SIZE = 26
 
 # Hazır renkler — CLI'daki COLORS tablosundan ton çemberini dolaşan bir seçki.
@@ -94,6 +94,37 @@ def hsv_to_rgb255(h, s, v):
 
 def rgb255_to_hsv(rgb):
     return colorsys.rgb_to_hsv(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)
+
+
+def compose_tone(hue, sat, pos):
+    """Çarkın verdiği renk + ton çubuğunun konumu -> gerçek RGB.
+
+    pos = 0  -> çarkın rengi (çubuğun tam ortası)
+    pos > 0  -> beyaza doğru: doygunluk azalır, aynı tonun daha açığı
+    pos < 0  -> siyaha doğru: değer azalır, aynı tonun daha koyusu
+
+    İki yön iki farklı HSV eksenine gidiyor çünkü "daha açık" doygunluk düşürmek,
+    "daha koyu" değer düşürmek demek. Tek eksenle (yalnızca value) yapılan önceki
+    sürüm bu donanımda lamba parlaklığıyla aynı sonucu veriyordu.
+    """
+    if pos >= 0:
+        return hsv_to_rgb255(hue, sat * (1.0 - pos), 1.0)
+    return hsv_to_rgb255(hue, sat, 1.0 + pos)
+
+
+def decompose_tone(rgb):
+    """compose_tone'un tersi -> (ton, taban doygunluk, konum).
+
+    v < 1 ise koyu taraftayız: taban doygunluk aynen korunur, konum = v - 1.
+    v == 1 ise çubuğu ortada kabul ediyoruz. Ters dönüşüm burada belirsiz —
+    doygunluğu düşürmek hem çarkın yarıçapı hem çubuğun üst yarısı ile yapılabilir.
+    Ortada varsaymak dışarıdan gelen rengi çarkta doğru noktada gösteriyor;
+    diğer seçim rengi çarkın kenarına itip çubuğu yukarı kaydırırdı.
+    """
+    h, sat, v = rgb255_to_hsv(rgb)
+    if v < 1.0:
+        return h, sat, v - 1.0
+    return h, sat, 0.0
 
 
 def to_hex(rgb):
@@ -165,6 +196,7 @@ class Cli:
         self.path = next(
             (c for c in candidates if c and os.access(c, os.X_OK)), None
         )
+        self.last_warning = ""
         if not self.path:
             raise CliError(
                 "'rgb' komutu bulunamadı veya çalıştırılabilir değil.\n"
@@ -172,7 +204,15 @@ class Cli:
             )
 
     def run(self, *args):
-        """Senkron çalıştır. Düğmeye basınca olan işler için — birkaç ms sürer."""
+        """Senkron çalıştır. Düğmeye basınca olan işler için — birkaç ms sürer.
+
+        Başarılı çalışmanın stderr'i `last_warning`'e konur. CLI'ın 'warn' kanalı
+        tam olarak "bunu yaptın ama sonucu seni şaşırtabilir" demek için var
+        (ör. renk 0 0 0). Çıkış kodu 0 olduğu için burası onu sessizce atıyordu:
+        kullanıcı çubuğu en dibe çekip bırakınca klavye sönüyor, kalıcı kaydediliyor
+        ve arayüz hiçbir şey söylemiyordu.
+        """
+        self.last_warning = ""
         try:
             p = subprocess.run(
                 [self.path, *args], capture_output=True, text=True, check=False
@@ -187,10 +227,14 @@ class Cli:
                 "rgb %s başarısız" % " ".join(args)
             )
             raise CliError(msg)
+        self.last_warning = p.stderr.strip()
         return p.stdout
 
     def status(self):
         out = self.run("status", "--json")
+        # Durum okuması saniyede birkaç kez olabiliyor; oradan gelen bir uyarıyı
+        # toast'a çevirmek sel yaratır. Yalnızca kullanıcı eylemleri uyarı gösterir.
+        self.last_warning = ""
         try:
             return json.loads(out)
         except ValueError as e:
@@ -508,18 +552,25 @@ class ColorWheel(Gtk.DrawingArea):
         self.on_commit()
 
 
-class ValueBar(Gtk.DrawingArea):
-    """Rengin koyuluğu (HSV 'value'). Lamba parlaklığından ayrı bir şey."""
+class ToneBar(Gtk.DrawingArea):
+    """Seçilen rengin açık/koyu tonları. Orta nokta = çarkın verdiği renk.
+
+    Önceki sürüm saf HSV 'value' idi ve kullanıcı haklı olarak "bozuk, parlaklık
+    gibi davranıyor" dedi: bu LED'de multi_intensity'yi düşürmek ile brightness'ı
+    düşürmek aynı ışığı veriyor ('51 0 0' @ %100 == '255 0 0' @ %20), yani çubuk
+    lamba kaydırıcısının tekrarıydı. Ortalanmış açık/koyu rampası ise parlaklığın
+    yapamadığı şeyi yapıyor: aynı tonun daha soluk ya da daha koyu hâlini seçmek.
+    """
 
     def __init__(self, on_change, on_commit, on_key_step):
         super().__init__(accessible_role=Gtk.AccessibleRole.SLIDER)
-        self.value = 1.0
+        self.pos = 0.0
         self.hue = 0.0
         self.sat = 0.0
         self.on_change = on_change
         self.on_commit = on_commit
         self.on_key_step = on_key_step
-        self.set_content_width(VALUE_BAR_W)
+        self.set_content_width(TONE_BAR_W)
         self.set_content_height(WHEEL_SIZE)
         self.set_draw_func(self._draw)
 
@@ -530,8 +581,6 @@ class ValueBar(Gtk.DrawingArea):
         self.add_controller(drag)
         self._start_y = 0.0
 
-        # Çarkla aynı sebep: fare olmadan koyuluğa hiç erişilemiyordu. İkisinden
-        # birine klavye verip diğerine vermemek Tab sırasını da yarım bırakırdı.
         self.set_focusable(True)
         self.update_property(
             [
@@ -539,7 +588,7 @@ class ValueBar(Gtk.DrawingArea):
                 Gtk.AccessibleProperty.VALUE_MIN,
                 Gtk.AccessibleProperty.VALUE_MAX,
             ],
-            ["Renk koyuluğu — yukarı/aşağı", 0.0, 100.0],
+            ["Ton — yukarı açık, aşağı koyu, orta seçilen renk", -100.0, 100.0],
         )
         self._announce()
         keys = Gtk.EventControllerKey()
@@ -550,26 +599,33 @@ class ValueBar(Gtk.DrawingArea):
         focus.connect("leave", lambda _c: self.queue_draw())
         self.add_controller(focus)
 
-    def set_value(self, value):
-        self.value = value
+    def set_pos(self, pos):
+        self.pos = pos
         self._announce()
         self.queue_draw()
 
-    def _announce(self):
-        self.update_property(
-            [Gtk.AccessibleProperty.VALUE_NOW, Gtk.AccessibleProperty.VALUE_TEXT],
-            [self.value * 100.0, "koyuluk %%%d" % round(self.value * 100)],
-        )
-
-    def set_hs(self, hue, sat):
+    def set_base(self, hue, sat):
         self.hue, self.sat = hue, sat
         self.queue_draw()
 
+    def _announce(self):
+        if self.pos > 0.005:
+            text = "%%%d daha açık" % round(self.pos * 100)
+        elif self.pos < -0.005:
+            text = "%%%d daha koyu" % round(-self.pos * 100)
+        else:
+            text = "seçilen ton"
+        self.update_property(
+            [Gtk.AccessibleProperty.VALUE_NOW, Gtk.AccessibleProperty.VALUE_TEXT],
+            [self.pos * 100.0, text],
+        )
+
     def _draw(self, _area, cr, w, h):
-        top = hsv_to_rgb255(self.hue, self.sat, 1.0)
         grad = cairo.LinearGradient(0, 0, 0, h)
-        grad.add_color_stop_rgb(0, *[c / 255 for c in top])
-        grad.add_color_stop_rgb(1, 0, 0, 0)
+        mid = hsv_to_rgb255(self.hue, self.sat, 1.0)
+        grad.add_color_stop_rgb(0.0, 1, 1, 1)
+        grad.add_color_stop_rgb(0.5, *[c / 255 for c in mid])
+        grad.add_color_stop_rgb(1.0, 0, 0, 0)
 
         rounded_rect(cr, 0.5, 0.5, w - 1, h - 1, 8)
         cr.set_source(grad)
@@ -586,8 +642,17 @@ class ValueBar(Gtk.DrawingArea):
             cr.stroke()
             cr.set_dash([])
 
-        y = (1.0 - self.value) * h
-        y = clamp(y, 2, h - 2)
+        # Orta çentik: "seçtiğim rengin kendisi" noktası gözle bulunabilmeli,
+        # yoksa kullanıcı çubuğu ortaya geri getiremiyor.
+        cr.set_line_width(1)
+        cr.set_source_rgba(0, 0, 0, 0.35)
+        cr.move_to(0, h / 2)
+        cr.line_to(4, h / 2)
+        cr.move_to(w - 4, h / 2)
+        cr.line_to(w, h / 2)
+        cr.stroke()
+
+        y = clamp((1.0 - (self.pos + 1.0) / 2.0) * h, 2, h - 2)
         cr.set_line_width(3.0)
         cr.set_source_rgba(0, 0, 0, 0.55)
         cr.move_to(1, y)
@@ -603,7 +668,8 @@ class ValueBar(Gtk.DrawingArea):
         h = self.get_height()
         if h <= 0:
             return
-        self.value = clamp(1.0 - y / h, 0.0, 1.0)
+        self.pos = clamp(1.0 - 2.0 * y / h, -1.0, 1.0)
+        self._announce()
         self.queue_draw()
         self.on_change()
 
@@ -621,21 +687,19 @@ class ValueBar(Gtk.DrawingArea):
         if has_modifier(state):
             return Gdk.EVENT_PROPAGATE
         step = 0.10 if state & Gdk.ModifierType.SHIFT_MASK else 0.02
-        if keyval in (Gdk.KEY_Up, Gdk.KEY_Right):
-            self.value = clamp(self.value + step, 0.0, 1.0)
-        elif keyval in (Gdk.KEY_Down, Gdk.KEY_Left):
-            self.value = clamp(self.value - step, 0.0, 1.0)
+        if keyval == Gdk.KEY_Up:
+            self.pos = clamp(self.pos + step, -1.0, 1.0)
+        elif keyval == Gdk.KEY_Down:
+            self.pos = clamp(self.pos - step, -1.0, 1.0)
         elif keyval == Gdk.KEY_Page_Up:
-            self.value = clamp(self.value + 0.10, 0.0, 1.0)
+            self.pos = clamp(self.pos + 0.20, -1.0, 1.0)
         elif keyval == Gdk.KEY_Page_Down:
-            self.value = clamp(self.value - 0.10, 0.0, 1.0)
-        # Kaydırıcı sözleşmesi: Home/End uçlara gider. Bunlar eskiden
-        # EVENT_PROPAGATE dönüyordu, yani klavye kullanıcısı uca tek adımda
-        # gidemiyordu.
+            self.pos = clamp(self.pos - 0.20, -1.0, 1.0)
+        # VALUE_MIN/MAX ile tutarlı: Home en küçüğe (koyu), End en büyüğe (açık).
         elif keyval == Gdk.KEY_Home:
-            self.value = 0.0
+            self.pos = -1.0
         elif keyval == Gdk.KEY_End:
-            self.value = 1.0
+            self.pos = 1.0
         else:
             return Gdk.EVENT_PROPAGATE
         self._announce()
@@ -743,10 +807,12 @@ class Window(Adw.ApplicationWindow):
         return scroller
 
     def _build_color_section(self):
+        # Çark tonu ve doygunluğu seçer, çubuk o rengin açık/koyu tonunu seçer.
+        # Çubuğun ortası çarkın verdiği renktir; yukarısı beyaza, aşağısı siyaha.
         self.wheel = ColorWheel(
             self._on_color_changing, self._on_color_committed, self._on_color_key
         )
-        self.valuebar = ValueBar(
+        self.tonebar = ToneBar(
             self._on_color_changing, self._on_color_committed, self._on_color_key
         )
 
@@ -754,12 +820,17 @@ class Window(Adw.ApplicationWindow):
         row.set_halign(Gtk.Align.CENTER)
         row.append(self.wheel)
 
-        bar_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        bar_col.append(self.valuebar)
-        koy = Gtk.Label(label="koyuluk")
-        koy.add_css_class("caption")
-        koy.add_css_class("dim-label")
-        bar_col.append(koy)
+        # 'açık' üstte, 'koyu' altta: çubuğun hangi ucunun ne yaptığını etiketten
+        # okumak, tek bir 'koyuluk' başlığından çok daha açık.
+        bar_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        for text, widget in (("açık", None), (None, self.tonebar), ("koyu", None)):
+            if widget is not None:
+                bar_col.append(widget)
+                continue
+            lbl = Gtk.Label(label=text)
+            lbl.add_css_class("caption")
+            lbl.add_css_class("dim-label")
+            bar_col.append(lbl)
         row.append(bar_col)
 
         self.hex_entry = Gtk.Entry(max_length=9, width_chars=9, xalign=0.5)
@@ -789,10 +860,9 @@ class Window(Adw.ApplicationWindow):
         return section
 
     def _build_brightness_section(self):
-        # 'Lamba parlaklığı' adı bilerek uzun: çarkın yanındaki 'koyuluk' rengin
-        # kendi değeri (multi_intensity), bu ise donanım parlaklığı (brightness) ve
-        # GNOME'un klavye kaydırıcısıyla aynı şey. İkisi karıştırılırsa kullanıcı
-        # neden iki ayrı kontrol olduğunu anlamıyor.
+        # 'GNOME ile ortak' başlıkta bilerek: bu kaydırıcı donanım parlaklığı
+        # (brightness) ve GNOME'un klavye kaydırıcısıyla aynı değeri yazıyor.
+        # Arayüzdeki tek "ne kadar parlak" kontrolü artık bu.
         self.bri_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.bri_scale.set_hexpand(True)
         self.bri_scale.set_draw_value(False)
@@ -919,14 +989,14 @@ class Window(Adw.ApplicationWindow):
             self._max_brightness = status["brightness"]["max"] or 255
 
             # Çarkın konumunu yalnızca gerçekten farklı bir renk okuduysak
-            # güncelliyoruz. Aksi halde merkeze (doygunluk 0) ya da en dibe
-            # (koyuluk 0) sürükleyince ton bilgisi RGB'de kaybolduğu için imleç
-            # kullanıcının bıraktığı yerden zıplıyordu.
+            # güncelliyoruz. Aksi halde merkeze (doygunluk 0) sürükleyince ton
+            # bilgisi RGB'de kaybolduğu için imleç kullanıcının bıraktığı yerden
+            # zıplıyordu.
             if rgb != self._current_rgb():
-                hue, sat, val = rgb255_to_hsv(rgb)
+                hue, sat, pos = decompose_tone(rgb)
                 self.wheel.set_hs(hue, sat)
-                self.valuebar.set_hs(hue, sat)
-                self.valuebar.set_value(val)
+                self.tonebar.set_base(hue, sat)
+                self.tonebar.set_pos(pos)
 
             self._update_readout(rgb)
             self.bri_scale.set_value(status["brightness"]["pct"])
@@ -936,7 +1006,7 @@ class Window(Adw.ApplicationWindow):
             self._updating = False
 
     def _current_rgb(self):
-        return hsv_to_rgb255(self.wheel.hue, self.wheel.sat, self.valuebar.value)
+        return compose_tone(self.wheel.hue, self.wheel.sat, self.tonebar.pos)
 
     def _update_readout(self, rgb):
         self.rgb_label.set_label("%d %d %d" % rgb)
@@ -1010,21 +1080,13 @@ class Window(Adw.ApplicationWindow):
 
     def _on_color_changing(self):
         rgb = self._current_rgb()
-        # Çubuğun gradyanı çarkın tonuna bağlı, o yüzden burada güncelleniyor.
-        # Çarkın kendisine dokunmuyoruz: çizimi koyuluğa bağlı değil ve zaten
-        # kendi sürüklemesinde queue_draw ediyor.
-        self.valuebar.set_hs(self.wheel.hue, self.wheel.sat)
+        # Çubuğun orta rengi çarkın seçtiği renk; çark oynayınca rampa tazelenmeli.
+        self.tonebar.set_base(self.wheel.hue, self.wheel.sat)
         self._update_readout(rgb)
         self.color_throttle.push(rgb)
 
     def _on_color_key(self):
-        """Klavyeyle bir adım: önizleme hemen, kalıcı kayıt seri bitince.
-
-        Önizleme yolu koyuluk çubuğunun gradyanını da tazeliyor — çarkta klavyeyle
-        ton değiştirince çubuk eski tonda kalıyordu, çünkü o güncelleme yalnızca
-        sürükleme yolunda vardı ve _apply_status'taki "renk değiştiyse taşı"
-        koşulu da (renk eşit olduğu için) atlanıyordu.
-        """
+        """Klavyeyle bir adım: önizleme hemen, kalıcı kayıt seri bitince."""
         self._on_color_changing()
         if self._key_commit_source is not None:
             GLib.source_remove(self._key_commit_source)
@@ -1107,10 +1169,10 @@ class Window(Adw.ApplicationWindow):
     # --- yardımcılar ---
 
     def _set_color(self, rgb):
-        hue, sat, val = rgb255_to_hsv(rgb)
+        hue, sat, pos = decompose_tone(rgb)
         self.wheel.set_hs(hue, sat)
-        self.valuebar.set_hs(hue, sat)
-        self.valuebar.set_value(val)
+        self.tonebar.set_base(hue, sat)
+        self.tonebar.set_pos(pos)
         self._update_readout(rgb)
         self._run(lambda: self.cli.run(*[str(c) for c in rgb]))
 
@@ -1121,7 +1183,12 @@ class Window(Adw.ApplicationWindow):
         except CliError as e:
             self._toast(str(e))
             return False
+        warning = self.cli.last_warning
         self.refresh()
+        # refresh'ten SONRA: hata sayfasına düştüysek toast anlamsız olurdu, ama
+        # normal durumda uyarı en son söylenen şey olsun.
+        if warning:
+            self._toast(warning.splitlines()[0].removeprefix("rgb: "))
         return True
 
     def _preview_error(self, message):
