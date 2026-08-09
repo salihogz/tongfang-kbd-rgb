@@ -12,11 +12,17 @@ ExecStart=/usr/local/bin/rgb restore --wait
 # 20 sn, 'restore --wait'in kendi beklemesiyle aynı — geç kalırsa LED zaten yok.
 TimeoutStartSec=20
 
-# Gerekçe rgb-restore.service ile aynı; ProtectKernelTunables bilerek yok.
+# Gerekçe ve doğrulama rgb-restore.service ile aynı; ProtectKernelTunables bilerek yok.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateNetwork=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

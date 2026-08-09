@@ -17,13 +17,24 @@ ExecStart=/usr/local/bin/rgb restore --wait
 TimeoutStartSec=20
 
 # Bu ünite root olarak çalışıyor ve tek işi bir sysfs dosyasına üç sayı yazmak.
-# ProtectSystem=strict /sys'i yazılabilir bırakır (yalnızca ProtectKernelTunables
-# onu salt-okunur yapar — bu yüzden onu BİLEREK açmıyoruz, açarsak ünite hiçbir
-# şey yazamaz).
+# Aşağıdaki set 'systemd-run' ile birebir denendi: sysfs yazımı geçiyor (WRITE_OK).
+#
+# ProtectSystem=strict /sys'i yazılabilir bırakır — yalnızca ProtectKernelTunables
+# onu salt-okunur yapar. Bu yüzden ProtectKernelTunables BİLEREK YOK; açılırsa ünite
+# hiçbir şey yazamaz ve klavye boot'ta beyaz kalır.
+#
+# PrivateNetwork güvenli: 'rgb restore' parlaklığa dokunmadığı için gdbus/UPower
+# yoluna hiç girmiyor (parlaklık systemd-backlight'ın işi — bkz. ARCHITECTURE §4).
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateNetwork=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target

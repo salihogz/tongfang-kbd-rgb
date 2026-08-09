@@ -34,6 +34,12 @@ APP_ID = "dev.salih.RgbKbd"
 # olmuyor; daha sık çalıştırınca sysfs yazımları sıraya girip gecikme birikiyor.
 THROTTLE_MS = 66
 
+# Kendi parlaklık komutumuzun UPower yankısını yok saydığımız pencere (mikrosaniye).
+# 500 ms ölçüme dayanıyor: yankı tipik olarak 60-90 ms içinde geliyor, pencereyi
+# bunun birkaç katı tutmak güvenli. Daha uzun tutmak dışarıdan (Fn tuşu, GNOME)
+# gelen gerçek değişiklikleri yutmaya başlar.
+BRI_ECHO_GUARD_US = 500_000
+
 WHEEL_SIZE = 236
 VALUE_BAR_W = 34
 SWATCH_SIZE = 26
@@ -582,6 +588,7 @@ class Window(Adw.ApplicationWindow):
         self._closed = False
         self._toast_obj = None
         self._toast_msg = None
+        self._bri_touch = 0
 
         self.color_throttle = Throttle(
             THROTTLE_MS,
@@ -673,6 +680,14 @@ class Window(Adw.ApplicationWindow):
         self.hex_entry = Gtk.Entry(max_length=9, width_chars=9, xalign=0.5)
         self.hex_entry.set_tooltip_text("#ff7b1e, ff7b1e veya #f70 — Enter ile uygula")
         self.hex_entry.connect("activate", self._on_hex_activate)
+        # Enter'a basmadan başka yere geçilirse yazılan metin eskiden bir sonraki
+        # refresh()'e kadar öylece duruyor, sonra sessizce kayboluyordu: kullanıcı
+        # rengi uyguladığını sanıyordu. Odak çıkışında hemen geçerli renge dönüyoruz
+        # — uygulanmamış bir düzenleme hiç görünmüyor. (Odak çıkışında uygulamak da
+        # bir seçenekti; Tab'a basmak renk değiştirsin istemedik.)
+        hex_focus = Gtk.EventControllerFocus()
+        hex_focus.connect("leave", lambda _c: self._update_readout(self._current_rgb()))
+        self.hex_entry.add_controller(hex_focus)
 
         self.rgb_label = Gtk.Label(label="")
         self.rgb_label.add_css_class("dim-label")
@@ -740,6 +755,14 @@ class Window(Adw.ApplicationWindow):
         dice.add_css_class("flat")
         dice.connect("clicked", self._on_random_clicked)
         flow.append(dice)
+
+        # FlowBox her çocuğu bir FlowBoxChild'a sarıyor ve o da odak alabiliyor:
+        # dokuz hazır renk için on sekiz Tab durağı çıkıyordu, yarısı görünür bir
+        # şey yapmadan. Sarmalayıcıyı odak dışı bırakınca düğmenin kendisi kalıyor.
+        child = flow.get_first_child()
+        while child is not None:
+            child.set_focusable(False)
+            child = child.get_next_sibling()
 
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         section.append(self._heading("Hazır renkler"))
@@ -908,6 +931,7 @@ class Window(Adw.ApplicationWindow):
         if self._updating:
             return
         pct = int(round(scale.get_value()))
+        self._bri_touch = GLib.get_monotonic_time()
         self.bri_label.set_label("%%%d" % pct)
         self.bri_throttle.push(pct)
 
@@ -1007,7 +1031,14 @@ class Window(Adw.ApplicationWindow):
         # Kaydırıcıyı biz sürüklerken gelen sinyalleri yok say. Bunlar bizim kendi
         # komutlarımızın yankısı ve gecikmeli geliyor: kullanıcı 60'a giderken 45'in
         # yankısı ulaşınca tutamak parmağın altından geri zıplıyordu.
+        # İki katmanlı eleme. 'active()' tek başına yetmiyordu: son değişiklikten
+        # 66 ms sonra throttle kendini kaldırıp active()'i False yapıyor, ama bizim
+        # komutumuzun UPower yankısı daha yolda olabiliyor. Ölçülen senaryo: 45'ten
+        # 60'a sürükle-bırak, 45'in yankısı 80 ms sonra geliyor, tutamak 60'tan 45'e
+        # düşüp sonra 60'a dönüyordu. Zaman penceresi o boşluğu kapatıyor.
         if self._closed or self.bri_throttle.active():
+            return
+        if GLib.get_monotonic_time() - self._bri_touch < BRI_ECHO_GUARD_US:
             return
         raw = params.unpack()[0]
         pct = round(raw * 100 / self._max_brightness)

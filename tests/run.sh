@@ -157,6 +157,15 @@ reset_led
 check "0 0 0 uyarı basar" "uyarı-var" \
 	"$( "$RGB" 0 0 0 2>&1 >/dev/null | grep -q '0 0 0' && echo uyarı-var || echo uyarı-yok )"
 
+# Siyahta otomatik açma yapmak lambayı 255'e çekip GNOME kaydırıcısını %100'e
+# atlatıyordu — kullanıcı sönük klavyeye bakarken sistem "tam parlaklık" diyordu.
+reset_led 0
+"$RGB" 0 0 0 >/dev/null 2>&1
+check "0 0 0 lambayı açmaz" "0" "$(cat "$TMP/led/brightness")"
+reset_led 0
+"$RGB" red >/dev/null 2>&1
+check "siyah olmayan renk lambayı yine açar" "255" "$(cat "$TMP/led/brightness")"
+
 # --- profiller ---------------------------------------------------------------
 
 section "Profiller"
@@ -166,10 +175,26 @@ reset_led 51
 check "save renk + parlaklık yazar" "255 0 0 51" "$(cat "$TMP/state/profiles/gaming")"
 check "yeni profil grup-yazılabilir" "664" "$(stat -c '%a' "$TMP/state/profiles/gaming")"
 
+
 reset_led_only 10   # profil dursun, sadece donanımı sıfırla
 "$RGB" load gaming >/dev/null 2>&1
 check "load rengi uygular"      "255 0 0" "$(tr -d '\n' <"$TMP/led/multi_intensity")"
 check "load parlaklığı uygular" "51"      "$(cat "$TMP/led/brightness")"
+# save ham parlaklığı doğrulamadan yazıyor, load onu 255'e karşı ölçüyordu:
+# max_brightness > 255 olan bir LED'de kendi kaydettiğin profil yüklenemiyordu.
+reset_led
+printf '1000\n' >"$TMP/led/max_brightness"
+printf '900\n'  >"$TMP/led/brightness"
+"$RGB" 0 0 255 >/dev/null 2>&1
+"$RGB" save buyuk >/dev/null 2>&1
+check "büyük LED'de save ham değeri yazar" "0 0 255 900" "$(cat "$TMP/state/profiles/buyuk")"
+printf '0\n' >"$TMP/led/brightness"
+check_rc "büyük LED'de load kendi profilini kabul eder" 0 "$RGB" load buyuk
+check "büyük LED'de load parlaklığı uygular" "900" "$(cat "$TMP/led/brightness")"
+# Sınırın üstü hâlâ reddedilmeli.
+printf '1001 1 2 3\n' >"$TMP/state/profiles/asiri"
+check_rc "LED_MAX üstü parlaklık reddedilir" 1 "$RGB" load asiri
+reset_led
 
 # Profil adları save/load/delete üçünde de aynı doğrulamadan geçmeli. Yalnızca save
 # doğrularken 'rgb delete ../../dosya' gerçekten siliyordu.

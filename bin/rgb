@@ -174,6 +174,14 @@ valid_rgb_triplet() {
 	(( $# == 3 )) && valid_byte "$1" && valid_byte "$2" && valid_byte "$3"
 }
 
+# Ham parlaklığın sınırı 255 değil, $LED_MAX. Eskiden burada da valid_byte vardı ve
+# save/load asimetrikti: 'rgb save' ham değeri doğrulamadan yazıyor, 'rgb load' onu
+# 255'e karşı ölçüyordu. max_brightness > 255 olan bir LED'de kendi kaydettiğin
+# profili yükleyemiyordun. led_init'ten SONRA çağrılmalı ($LED_MAX gerekiyor).
+valid_brightness_raw() {
+	[[ $1 =~ ^[0-9]{1,10}$ ]] && (( 10#$1 <= LED_MAX ))
+}
+
 # save/load/delete üçünde de aynı kural geçerli olmalı. Daha önce yalnızca save
 # doğruluyordu; load/delete'e "../../x" verilebiliyor, delete onu gerçekten siliyordu.
 valid_profile_name() { [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; }
@@ -310,6 +318,13 @@ apply_color() {
 	# parlaklığı kalıcı olarak değiştiriyordu. Açma kararı bırakma anındaki çağrının.
 	[[ $NO_SAVE == 1 ]] && auto_on=0
 
+	# 0 0 0 için otomatik açma yapma. Açmanın tek amacı "renk yazdım ama görünmüyor"
+	# tuzağını önlemek; siyahta görünecek renk zaten yok, yani lamba açılsa da klavye
+	# kapkaranlık. Karşılığında brightness 255'e çekiliyor, UPower bunu duyuruyor ve
+	# GNOME kaydırıcısı %100'e atlıyor: kullanıcı sönük bir klavyeye bakarken sistem
+	# "tam parlaklık" diyor. §4'teki senkronu tam da bu koparıyordu.
+	[[ $rgb == "0 0 0" ]] && auto_on=0
+
 	# shellcheck disable=SC2086
 	order_channels $rgb
 	write_attr "$LED/multi_intensity" "$ORDERED"
@@ -322,10 +337,7 @@ apply_color() {
 	fi
 	save_state "$rgb"
 
-	# Yukarıdaki tuzağın simetriği ve savunmasız olanı: renk 0 0 0 iken parlaklık ne
-	# olursa olsun klavye kapkaranlık, ama 'rgb status' ve GNOME kaydırıcısı %100
-	# gösteriyor. Üstelik bu kalıcı kaydediliyor, yani reboot da kurtarmıyor.
-	# Yazmayı engellemiyoruz (kullanıcı gerçekten isteyebilir), ama sessiz kalmıyoruz.
+	# Kalıcı kaydedildiği için reboot da kurtarmıyor — sessiz kalmıyoruz.
 	[[ $rgb == "0 0 0" ]] \
 		&& warn "renk 0 0 0 — klavye parlaklıktan bağımsız olarak sönük görünecek ('$PROG white' ile geri al)"
 
@@ -454,7 +466,7 @@ cmd_status_json() {
 			if valid_rgb_triplet "${vals[0]:-}" "${vals[1]:-}" "${vals[2]:-}"; then
 				printf -v profiles_json '%s,"rgb":[%d,%d,%d]' "$profiles_json" \
 					"$((10#${vals[0]}))" "$((10#${vals[1]}))" "$((10#${vals[2]}))"
-				if [[ -n ${vals[3]:-} ]] && valid_byte "${vals[3]}"; then
+				if [[ -n ${vals[3]:-} ]] && valid_brightness_raw "${vals[3]}"; then
 					printf -v profiles_json '%s,"brightness":%d' \
 						"$profiles_json" "$((10#${vals[3]}))"
 				else
@@ -550,7 +562,7 @@ cmd_load() {
 	valid_rgb_triplet "${vals[0]:-}" "${vals[1]:-}" "${vals[2]:-}" \
 		|| die "profil bozuk: '$name' -> '${vals[*]}' (beklenen: R G B [parlaklık])"
 	if [[ -n ${vals[3]:-} ]]; then
-		valid_byte "${vals[3]}" \
+		valid_brightness_raw "${vals[3]}" \
 			|| die "profildeki parlaklık geçersiz: '${vals[3]}' ($PROFILE_DIR/$name)"
 	fi
 
