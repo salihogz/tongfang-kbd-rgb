@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+
+# Testler mktemp -d kullanıyor, depoya bir şey bırakmıyor; yine de elle deneme
+# sırasında oluşan sahte sysfs ağaçları buraya düşsün diye:
+/tmp-*/
+
+# Yerel Claude Code araçları — projeye ait değil, makineye ait.
+# CLAUDE.md kök dizinde ve o depoya dahil; burada dışlanan sadece .claude/ altı.
+.claude/

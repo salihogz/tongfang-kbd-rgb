@@ -1,0 +1,29 @@
+[Unit]
+Description=Klavye RGB rengini geri yükle (rgb:kbd_backlight)
+Documentation=file:///usr/local/share/doc/rgb/README.md
+# Parlaklığı systemd-backlight geri yüklüyor; renk onun üstüne binmesin diye sonra çalış.
+After=systemd-backlight@leds:rgb:kbd_backlight.service
+ConditionPathExists=/var/lib/rgb/color
+
+[Service]
+Type=oneshot
+# RemainAfterExit bilerek kapalı. Sebep uyanma değil (onun kendi ünitesi var):
+# udev kuralı LED her belirdiğinde bu üniteyi SYSTEMD_WANTS ile istiyor. Modül
+# yeniden yüklenip LED tekrar oluştuğunda RemainAfterExit=yes üniteyi hâlâ 'active'
+# gösterir ve systemd tekrar çalıştırmaz — klavye beyaz kalır.
+ExecStart=/usr/local/bin/rgb restore --wait
+# 'restore --wait' LED için 20 x 0.5 sn bekliyor. Ünitenin varsayılan 90 sn'lik
+# zaman aşımı, LED hiç gelmezse boot'u gereksiz yere geciktirirdi.
+TimeoutStartSec=20
+
+# Bu ünite root olarak çalışıyor ve tek işi bir sysfs dosyasına üç sayı yazmak.
+# ProtectSystem=strict /sys'i yazılabilir bırakır (yalnızca ProtectKernelTunables
+# onu salt-okunur yapar — bu yüzden onu BİLEREK açmıyoruz, açarsak ünite hiçbir
+# şey yazamaz).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

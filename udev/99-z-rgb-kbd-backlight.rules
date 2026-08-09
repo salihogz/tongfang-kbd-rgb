@@ -1,0 +1,29 @@
+# Klavye RGB LED'ini root'suz kullanılabilir yap ve boot'ta rengi geri yükle.
+#
+# tuxedo_keyboard LED'i root:root 0644 olarak oluşturuyor. Kullanıcı zaten
+# 'video' grubunda olduğu için grubu devretmek sudo ihtiyacını tamamen kaldırıyor
+# (GNOME'un kaydırıcısı da aynı dosyaya UPower üzerinden yazıyor).
+#
+# %p = devpath, örn. /devices/platform/tuxedo_keyboard/leds/rgb:kbd_backlight
+# Sembolik link yerine gerçek yolu kullanıyoruz ki chgrp/chmod hedefi kesin olsun.
+#
+# Dosya adındaki '-z-' bilerek: tuxedo-drivers şu kuralı kuruyor ve udev kuralları
+# sözlük sırasında işleniyor, yani '99-tuxedo-...' bizden SONRA geliyordu:
+#
+#   /usr/lib/udev/rules.d/99-tuxedo-fix-systemd-led-bootdelay.rules
+#   SUBSYSTEM=="leds", KERNEL=="*kbd_backlight*", TAG-="systemd"     <- etiketimizi siliyor
+#   SUBSYSTEM=="leds", KERNEL=="*kbd_backlight",  TAG+="systemd"     <- tesadüfen geri veriyor
+#
+# Aşağıdaki TAG+="systemd" o ilk satırla siliniyor ve yalnızca ikinci satır tekrar
+# eklediği için çalışıyordu. O kuralın deseni değişse rgb-restore.service boot'ta
+# sessizce hiç tetiklenmezdi. '-z-' ile en sona geçiyoruz; artık kendi başımıza
+# doğruyuz, başkasının kuralının bizi onarmasına bağlı değiliz.
+
+ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="rgb:kbd_backlight", \
+  RUN+="/usr/bin/chgrp video /sys%p/brightness /sys%p/multi_intensity", \
+  RUN+="/usr/bin/chmod 0664 /sys%p/brightness /sys%p/multi_intensity"
+
+# LED belirdiği anda kayıtlı rengi uygula. Servisi zamanlayıcıyla tahmin etmek
+# yerine cihazın kendisine bağlamak yarış durumunu ortadan kaldırıyor.
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="rgb:kbd_backlight", \
+  TAG+="systemd", ENV{SYSTEMD_WANTS}+="rgb-restore.service"

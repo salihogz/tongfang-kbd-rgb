@@ -1,0 +1,22 @@
+[Unit]
+Description=Uyku sonrası klavye RGB rengini geri yükle
+# EC uykudan çıkarken renk kaydını sıfırlayabiliyor. Sıfırlamıyorsa bu ünite
+# zaten geçerli olan rengi tekrar yazar — zararsız.
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+ConditionPathExists=/var/lib/rgb/color
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rgb restore --wait
+# Uyanma yolunda takılan bir ünite tüm 'sleep.target' zincirini bekletiyor.
+# 20 sn, 'restore --wait'in kendi beklemesiyle aynı — geç kalırsa LED zaten yok.
+TimeoutStartSec=20
+
+# Gerekçe rgb-restore.service ile aynı; ProtectKernelTunables bilerek yok.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

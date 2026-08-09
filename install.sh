@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+#
+# rgb kurulumu. Root gerektirir:  sudo ./install.sh
+#
+# Kurduğu şeyler:
+#   /usr/local/bin/rgb                            CLI
+#   /usr/local/bin/rgb-gui                        GTK4 arayüzü
+#   /usr/share/applications/dev.salih.RgbKbd.desktop  uygulama menüsü girdisi
+#   /etc/udev/rules.d/99-z-rgb-kbd-backlight.rules  sudo'suz erişim + boot tetikleyici
+#   /etc/systemd/system/rgb-{restore,resume}.service  boot ve uyanma sonrası renk
+#   /var/lib/rgb/                                 kayıtlı renk ve profiller
+#   /etc/modules-load.d/clevo_wmi.conf            zincirin olmazsa olmazı
+
+set -euo pipefail
+
+readonly SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+readonly LED=/sys/class/leds/rgb:kbd_backlight
+
+(( EUID == 0 )) || { echo "Root gerekli:  sudo $0" >&2; exit 1; }
+
+say() { printf '  %s\n' "$*"; }
+
+echo "==> Ön kontrol"
+# Kuracağımız her dosyayı ÖNCE doğrula. Yarım kurulum en kötü durum: yeni CLI +
+# eski udev kuralı gibi bir karışım, "kurulum başarılı" dedikten sonra çalışmayan
+# bir sistem bırakır ve sebebi hiçbir yerde görünmez.
+for f in bin/rgb gui/rgb-gui gui/dev.salih.RgbKbd.desktop README.md \
+		udev/99-z-rgb-kbd-backlight.rules \
+		systemd/rgb-restore.service systemd/rgb-resume.service; do
+	[[ -f $SRC/$f ]] || { echo "HATA: kaynak dosya eksik: $f" >&2; exit 1; }
+done
+
+getent group video >/dev/null \
+	|| { echo "HATA: 'video' grubu yok. udev kuralı bu gruba izin veriyor." >&2; exit 1; }
+
+if ! lsmod | grep -q '^clevo_wmi'; then
+	say "clevo_wmi yüklü değil, yükleniyor..."
+	modprobe clevo_wmi || { echo "HATA: modprobe clevo_wmi başarısız. tuxedo-drivers-dkms kurulu mu?" >&2; exit 1; }
+fi
+
+# LED, modprobe'dan hemen sonra belirmeyebilir; sysfs düğümü asenkron oluşuyor.
+for _ in {1..20}; do
+	[[ -e $LED/multi_intensity ]] && break
+	sleep 0.25
+done
+[[ -e $LED/multi_intensity ]] || { echo "HATA: $LED yok. tuxedo_keyboard LED oluşturmamış." >&2; exit 1; }
+say "LED hazır: $LED  (kanallar: $(<"$LED/multi_index"))"
+
+echo "==> clevo_wmi kalıcı yükleme"
+printf 'clevo_wmi\n' >/etc/modules-load.d/clevo_wmi.conf
+say "/etc/modules-load.d/clevo_wmi.conf"
+
+echo "==> CLI"
+install -Dm755 "$SRC/bin/rgb" /usr/local/bin/rgb
+say "/usr/local/bin/rgb"
+
+echo "==> Arayüz"
+install -Dm755 "$SRC/gui/rgb-gui" /usr/local/bin/rgb-gui
+install -Dm644 "$SRC/gui/dev.salih.RgbKbd.desktop" \
+	/usr/share/applications/dev.salih.RgbKbd.desktop
+# Menü girdisi anında görünsün; yoksa bir sonraki oturuma kadar bekliyor.
+command -v update-desktop-database >/dev/null 2>&1 \
+	&& update-desktop-database -q /usr/share/applications 2>/dev/null || true
+say "/usr/local/bin/rgb-gui + uygulama menüsü girdisi"
+
+# Arayüz PyGObject'e bağlı. Eksikse kurulumu durdurmuyoruz — CLI tek başına
+# çalışır ve asıl iş odur; ama sessizce çalışmayan bir menü girdisi bırakmak
+# "kurdum ama açılmıyor" demektir, o yüzden burada söylüyoruz.
+if ! python3 -c 'import gi, cairo; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1")' 2>/dev/null; then
+	say "UYARI: arayüzün bağımlılıkları eksik. Kur:  sudo pacman -S python-gobject python-cairo gtk4 libadwaita"
+fi
+
+echo "==> Durum dizini"
+# 3775 = setgid + sticky. setgid: içeride oluşan dosyalar 'video' grubunu miras
+# alsın. sticky: grup yazılabilir bir dizinde herkes herkesin profilini silebilir,
+# sticky bunu sahibiyle sınırlar.
+install -d -o root -g video -m 3775 /var/lib/rgb /var/lib/rgb/profiles
+# Daha önce 'sudo rgb ...' çalıştırılmışsa kayıtlı renk/profiller root:root 0644
+# kalmış olabilir; o durumda kullanıcı bir daha renk kaydedemiyor ve gördüğü tek
+# şey "renk kaydedilemedi" uyarısı oluyor. Kurulum bunu onarıyor.
+for f in /var/lib/rgb/color /var/lib/rgb/profiles/*; do
+	[[ -f $f && ! -L $f ]] || continue
+	chown root:video "$f" && chmod 0664 "$f"
+done
+say "/var/lib/rgb  (grup: video, setgid+sticky)"
+
+echo "==> udev kuralı"
+# Eski adı temizle: '99-z-' öneki tuxedo kuralından sonra çalışmak için geldi
+# (gerekçe kural dosyasının içinde). İki kopya kalırsa chgrp iki kez çalışır ve
+# hangisinin geçerli olduğu belirsizleşir.
+rm -f /etc/udev/rules.d/99-rgb-kbd-backlight.rules
+install -Dm644 "$SRC/udev/99-z-rgb-kbd-backlight.rules" \
+	/etc/udev/rules.d/99-z-rgb-kbd-backlight.rules
+udevadm control --reload
+udevadm trigger --subsystem-match=leds --action=change
+# 'settle' bir bekleme, bir güvence değil: kural henüz uygulanmamışsa aşağıdaki
+# stat yanlış izinleri gösterir ama kurulum yine de tamamlanmalı. set -e altında
+# zaman aşımı dönüşü tüm kurulumu düşürüyordu.
+udevadm settle || true
+say "izinler: $(stat -Lc '%U:%G %a' "$LED/multi_intensity") multi_intensity"
+say "izinler: $(stat -Lc '%U:%G %a' "$LED/brightness") brightness"
+
+echo "==> systemd üniteleri"
+install -Dm644 "$SRC/systemd/rgb-restore.service" /etc/systemd/system/rgb-restore.service
+install -Dm644 "$SRC/systemd/rgb-resume.service"  /etc/systemd/system/rgb-resume.service
+install -Dm644 "$SRC/README.md" /usr/local/share/doc/rgb/README.md
+systemctl daemon-reload
+systemctl enable rgb-restore.service rgb-resume.service >/dev/null
+say "rgb-restore.service ve rgb-resume.service etkin"
+
+echo "==> Kurulum sonrası kendi kendine test"
+# Kurulumun gerçekten çalıştığını iddia etmeden önce doğrula: yazma iznini
+# root olarak değil, hedef kullanıcı olarak dene.
+target_user=${SUDO_USER:-}
+if [[ -n $target_user ]] && runuser -u "$target_user" -- \
+		env RGB_STATE_DIR=/var/lib/rgb /usr/local/bin/rgb status >/dev/null 2>&1; then
+	say "'$target_user' olarak 'rgb status' çalıştı"
+	if runuser -u "$target_user" -- test -w "$LED/multi_intensity"; then
+		say "'$target_user' multi_intensity'ye yazabiliyor — sudo gerekmeyecek"
+	else
+		say "UYARI: '$target_user' henüz yazamıyor. 'video' grubu üyeliği için yeniden giriş gerekebilir."
+	fi
+else
+	say "UYARI: kendi kendine test atlandı/başarısız — kurulumdan sonra 'rgb status' ile dene"
+fi
+
+echo
+echo "Kurulum tamam. Deneme:"
+echo "  rgb status"
+echo "  rgb orange"
+echo "  rgb brightness 60"
+# ${USER-root}: 'set -u' altında USER tanımsızsa script burada ölüyordu. Boş bir
+# ortamdan gelen root kabuklarında (su -c, cron) USER gerçekten yok.
+if ! id -nG "${SUDO_USER:-${USER-root}}" | grep -qw video; then
+	echo
+	echo "UYARI: '${SUDO_USER:-${USER-root}}' kullanıcısı 'video' grubunda değil. Ekle ve yeniden giriş yap:"
+	echo "  sudo usermod -aG video ${SUDO_USER:-${USER-root}}"
+fi

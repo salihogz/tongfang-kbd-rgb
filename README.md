@@ -1,0 +1,240 @@
+# rgb — Monster Abra A5 V17.3 klavye RGB kontrolü
+
+> **Note on language:** the rest of this README, the code comments and `docs/` are
+> in Turkish. This section is in English on purpose — if you found this repo, you
+> probably searched for your laptop model in English, and the only thing you need
+> before reading further is whether this tool applies to your machine at all.
+
+## Does this apply to my laptop?
+
+This controls the RGB keyboard backlight of **Tongfang-built laptops** whose
+backlight is driven through **ACPI/WMI/EC**, not USB. It was written on and is
+verified against:
+
+| | |
+|---|---|
+| Laptop | Monster Abra A5 V17.3 |
+| DMI vendor / product | `MONSTER` / `ABRA A5 V17.3` |
+| Barebone platform | Tongfang GM5TG0O |
+| Kernel driver chain | `tuxedo_keyboard` + `clevo_wmi` (`tuxedo-drivers-dkms`) |
+| Verified on | Arch / CachyOS, kernel 7.1.x, GNOME on Wayland |
+
+The same barebone is resold under many brands (Monster, Schenker/XMG, TUXEDO,
+Eluktronics, PC Specialist, Clevo/Tongfang whiteboxes...). **The brand on the lid
+does not decide compatibility — the driver does.** Run this:
+
+```bash
+sudo modprobe clevo_wmi
+ls /sys/class/leds/rgb:kbd_backlight
+```
+
+If that directory exists and contains `multi_intensity`, this tool works on your
+machine, whatever the badge says. If it does not, nothing here will help you, and
+the reason is almost certainly that your backlight is a different device class —
+see "When you do *not* need this" below.
+
+## When you need this
+
+Symptoms this tool exists to fix, in the order people usually hit them:
+
+1. **The keyboard is stuck on white.** The driver's power-on default is
+   `255 255 255` and *nothing in the stack remembers a colour* — not the kernel,
+   not systemd, not UPower. GNOME's keyboard slider only dims that white.
+2. **Colour resets on every boot or after suspend.** Same root cause. Brightness is
+   persisted by `systemd-backlight`; colour is persisted by nobody. This tool owns
+   colour persistence (`/var/lib/rgb/color` + a systemd unit for boot and resume).
+3. **OpenRGB does not see the keyboard.** It is not a USB HID device, so there is
+   nothing on the USB bus to find. Wrong layer.
+4. **`/sys/class/leds/rgb:kbd_backlight` does not exist at all**, even though
+   `tuxedo-drivers-dkms` is installed and `tuxedo_keyboard` is loaded. This is the
+   single most common failure and the fix is one line: `modprobe clevo_wmi`.
+   `tuxedo_keyboard` alone binds to no WMI interface, so the LED is never created.
+   **A loaded module does not mean the device is claimed.**
+5. **You want colour control without root**, and without a GUI running in the
+   background. A udev rule hands the two LED attributes to the `video` group; after
+   install, nothing here ever asks for `sudo`.
+
+There is also an optional GTK4/libadwaita GUI, but the CLI is the product — the GUI
+just shells out to it so that every rule lives in exactly one place.
+
+## When you do *not* need this
+
+- Your keyboard **is** a USB HID device (most ITE/SteelSeries/Razer/Asus units) —
+  use OpenRGB, it is a better tool for that job.
+- You want **per-key** RGB. This hardware exposes three zones over EC but the kernel
+  driver presents one multicolor LED, and this tool deliberately stays on the kernel
+  API. Per-key would mean writing EC registers directly, which is explicitly
+  out of scope (see `docs/ARCHITECTURE.md` §2 for why).
+- You only want to change **brightness**. Your desktop already does that, correctly,
+  via UPower. This tool exists for *colour*.
+
+Full hardware and driver analysis, including the dead ends that were tried and
+rejected: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+---
+
+Tongfang GM5TG0O tabanlı laptopların (Monster Abra A5 V17.3 ve akrabaları) klavye RGB
+aydınlatmasını Linux'ta kontrol eden küçük bir CLI — ve isteğe bağlı bir GTK4 arayüzü.
+CLI paket bağımlılığı istemez: bash, udev, systemd. (Çalışırken yalnızca coreutils'ten
+`sort`/`od`/`tr` ve — varsa — glib'in `gdbus`'ını kullanır. `gdbus` yoksa parlaklık
+sysfs'e yazılarak ayarlanır, sadece GNOME kaydırıcısı senkron kalmaz.)
+
+Kernel'in `/sys/class/leds/rgb:kbd_backlight` arayüzünü kullanır; ACPI/EC register'larına
+doğrudan dokunmaz.
+
+## Gereksinimler
+
+- `tuxedo-drivers-dkms` (AUR) kurulu olmalı
+- `clevo_wmi` modülü yüklenebilmeli — **RGB'nin görünmemesinin bir numaralı sebebi budur**
+- Kullanıcı `video` grubunda olmalı (kurulum kontrol eder)
+- Yalnızca arayüz için: `python-gobject`, `python-cairo`, `gtk4`, `libadwaita`
+  (CLI bunlar olmadan da tam çalışır)
+
+## Kurulum
+
+```bash
+git clone <repo> linux_klavye && cd linux_klavye
+sudo ./install.sh
+```
+
+Kurulum şunları yapar:
+
+| Yol | Ne |
+|---|---|
+| `/usr/local/bin/rgb` | CLI |
+| `/usr/local/bin/rgb-gui` | GTK4 arayüzü |
+| `/usr/share/applications/dev.salih.RgbKbd.desktop` | uygulama menüsünde "Klavye RGB" |
+| `/etc/udev/rules.d/99-z-rgb-kbd-backlight.rules` | sudo'suz erişim + boot tetikleyici |
+| `/etc/systemd/system/rgb-restore.service` | boot'ta rengi geri yükler |
+| `/etc/systemd/system/rgb-resume.service` | uykudan uyanınca rengi geri yükler |
+| `/var/lib/rgb/` | kayıtlı renk ve profiller |
+| `/usr/local/share/doc/rgb/README.md` | bu dosya (ünitelerin `Documentation=` hedefi) |
+| `/etc/modules-load.d/clevo_wmi.conf` | `clevo_wmi` her boot'ta yüklensin |
+
+Kaldırmak için `sudo ./uninstall.sh` (profilleri de silmek için `--purge`).
+
+## Kullanım
+
+### Renk
+
+```bash
+rgb red                 # adlandırılmış renk
+rgb 255 120 30          # ham RGB (0-255)
+rgb '#ff7b1e'           # hex — '#' olmadan da olur: rgb ff7b1e
+rgb '#f70'              # kısa hex — burada '#' zorunlu
+rgb random              # rastgele canlı renk
+rgb list                # tüm renk adları + profiller
+```
+
+Lamba sönükken renk verirsen **otomatik açılır**. (Aksi halde komut çalışır ama hiçbir
+şey olmaz — `brightness=0` iken renk görünmez.)
+
+### Parlaklık
+
+```bash
+rgb on / rgb off
+rgb brightness 60       # yüzde
+rgb brightness max
+rgb brightness +10      # göreli
+```
+
+Parlaklık UPower D-Bus üzerinden ayarlanır, yani **GNOME'un sağ üstteki klavye
+kaydırıcısı senkronda kalır.** İki yönlü de çalışır: GNOME'dan kısarsan `rgb status`
+doğru değeri gösterir.
+
+(UPower yolu yalnızca varsayılan LED'de ve `gdbus` kuruluysa kullanılır; ikisi de
+yoksa `rgb` doğrudan sysfs'e yazar. Parlaklık yine değişir, sadece GNOME'un
+kaydırıcısı bir sonraki okumaya kadar eski değeri gösterir.)
+
+### Profiller
+
+```bash
+rgb save gaming         # mevcut renk + parlaklığı kaydet
+rgb load gaming
+rgb delete gaming
+```
+
+### Durum
+
+```bash
+rgb                     # rgb status ile aynı
+rgb status --json       # makine okunur: renk, parlaklık, kanal sırası, profiller
+rgb help                # tüm komutlar
+rgb --version
+```
+
+Kısaltmalar: `ls` = `list`, `bri` = `brightness`, `rm` = `delete`.
+
+```
+LED         : /sys/class/leds/rgb:kbd_backlight
+renk        : 255 120 30   #ff781e
+parlaklık   : %100  (255/255)
+kanal sırası: red green blue
+modüller    : clevo_wmi tuxedo_keyboard
+kayıtlı renk: 255 120 30  (/var/lib/rgb/color)
+```
+
+## Arayüz
+
+Uygulama menüsünde **Klavye RGB**, terminalden `rgb-gui`.
+
+```
+┌─ Klavye RGB ──────────────────┐
+│   ton + doygunluk çarkı  │koyuluk│
+│   #ff7b1e     255 120 30      │
+│   Lamba parlaklığı ──●── %70  │
+│   Hazır renkler  ■■■■■■■■  🎲 │
+│   Profiller: gaming / gece    │
+└───────────────────────────────┘
+```
+
+- **Çark** tonu ve doygunluğu, yanındaki **koyuluk** çubuğu rengin kendi değerini
+  (`multi_intensity`) belirler. Alttaki **lamba parlaklığı** ise donanım parlaklığı
+  (`brightness`) — GNOME'un klavye kaydırıcısıyla aynı şey, iki yönlü senkron.
+- Çarkı sürüklerken klavye canlı takip eder. Ara adımlar diske yazılmaz; kalıcı kayıt
+  yalnızca fareyi bıraktığında olur.
+- Fare şart değil: Tab ile çarka ya da koyuluk çubuğuna geç, ok tuşlarıyla ayarla
+  (Shift ile büyük adım). Çarkta sol/sağ ton, yukarı/aşağı doygunluk.
+- Arayüz sysfs'e kendisi yazmaz, her eylemde `rgb` komutunu çalıştırır. Bu yüzden
+  CLI'daki doğrulama ve kurallar arayüzde de aynen geçerlidir.
+
+Arayüzün kullandığı iki CLI özelliği:
+
+```bash
+rgb status --json         # durum + profiller, tek satır JSON
+RGB_NO_SAVE=1 rgb 255 0 0 # uygula ama /var/lib/rgb/color'a yazma (canlı önizleme)
+```
+
+## Kalıcılık nasıl çalışıyor
+
+Ayarladığın **renk** `/var/lib/rgb/color` dosyasına yazılır ve boot'ta
+`rgb-restore.service` tarafından geri yüklenir. Bu olmadan klavye her açılışta beyaza
+döner — sürücünün varsayılanı `255 255 255` ve kernel rengi saklamaz.
+
+**Parlaklık** zaten `systemd-backlight` tarafından saklanıyor, ona karışmıyoruz.
+
+## Sorun giderme
+
+**`/sys/class/leds` altında `rgb:kbd_backlight` yok**
+
+```bash
+lsmod | grep clevo_wmi        # boşsa sorun bu
+sudo modprobe clevo_wmi
+sudo dmesg | grep clevo_wmi   # "interface initialized" görmelisin
+```
+
+`tuxedo_keyboard`'ın yüklü olması yeterli değildir — `clevo_wmi` yüklenmeden LED oluşmaz.
+
+**Renk yazıyorum ama bir şey olmuyor**
+
+`rgb status` çıktısında parlaklığa bak. `%0` ise lamba sönüktür. `rgb` komutu bunu
+otomatik açar; elle `echo` ile yazıyorsan açmaz.
+
+**İzin hatası**
+
+```bash
+id -nG | grep video           # boşsa: sudo usermod -aG video $USER, sonra yeniden giriş
+sudo udevadm trigger --subsystem-match=leds --action=change
+```
+
+Detaylı donanım/sürücü analizi için: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)

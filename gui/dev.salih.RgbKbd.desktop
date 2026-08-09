@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Klavye RGB
+GenericName=Keyboard RGB
+Comment=Klavye arka aydınlatmasının rengini ve parlaklığını ayarla
+# Mutlak yol: .desktop girdileri PATH'i kullanıcı kabuğundan almıyor. GNOME'un
+# oturum ortamında /usr/local/bin bulunmayabiliyor ve menüden açılış sessizce
+# başarısız oluyordu — terminalden 'rgb-gui' çalıştığı için de fark edilmiyordu.
+Exec=/usr/local/bin/rgb-gui
+Icon=input-keyboard-symbolic
+Terminal=false
+Categories=Settings;HardwareSettings;GTK;
+Keywords=klavye;rgb;renk;aydınlatma;keyboard;backlight;
+StartupNotify=true
+# StartupWMClass bilerek yok: uygulama kimliği (dev.salih.RgbKbd) bu dosyanın
+# adıyla birebir aynı, Wayland altında eşleşmeyi zaten o sağlıyor. Elle yazılan
+# bir WMClass X11'de yanlış olurdu — GTK orada sınıfı program adından türetiyor.
