@@ -23,6 +23,7 @@ import sys
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
@@ -39,6 +40,11 @@ THROTTLE_MS = 66
 # bunun birkaç katı tutmak güvenli. Daha uzun tutmak dışarıdan (Fn tuşu, GNOME)
 # gelen gerçek değişiklikleri yutmaya başlar.
 BRI_ECHO_GUARD_US = 500_000
+
+# Klavyeyle renk ayarlarken kalıcı kaydı erteleme süresi. Ok tuşunun otomatik
+# tekrarı saniyede ~30 olay üretiyor; her birine kalıcı kayıt + tam durum okuması
+# bağlamak sürüklemede RGB_NO_SAVE ile kaçındığımız duruma geri dönmek olurdu.
+KEY_COMMIT_MS = 300
 
 WHEEL_SIZE = 236
 VALUE_BAR_W = 34
@@ -63,6 +69,22 @@ UPOWER_PATH = "/org/freedesktop/UPower/KbdBacklight"
 
 def clamp(v, lo, hi):
     return lo if v < lo else hi if v > hi else v
+
+
+def has_modifier(state):
+    """Ctrl/Alt/Super basılı mı? Kaydırıcı tuşları bunları tüketmemeli.
+
+    Süzgeç olmadan Ctrl+Sol da koyuluğu değiştiriyordu: pencere/masaüstü
+    kısayolları sessizce renk komutuna dönüşüyordu.
+    """
+    return bool(
+        state
+        & (
+            Gdk.ModifierType.CONTROL_MASK
+            | Gdk.ModifierType.ALT_MASK
+            | Gdk.ModifierType.SUPER_MASK
+        )
+    )
 
 
 def hsv_to_rgb255(h, s, v):
@@ -302,12 +324,13 @@ class Swatch(Gtk.DrawingArea):
 class ColorWheel(Gtk.DrawingArea):
     """Ton (açı) + doygunluk (yarıçap) diski. Değer ayrı çubukta."""
 
-    def __init__(self, on_change, on_commit):
+    def __init__(self, on_change, on_commit, on_key_step):
         super().__init__(accessible_role=Gtk.AccessibleRole.SLIDER)
         self.hue = 0.0
         self.sat = 0.0
         self.on_change = on_change
         self.on_commit = on_commit
+        self.on_key_step = on_key_step
         self._mesh = None
         self._mesh_size = 0
         self.set_content_width(WHEEL_SIZE)
@@ -325,10 +348,18 @@ class ColorWheel(Gtk.DrawingArea):
         # almıyordu, ekran okuyucuya "generic" görünüyordu. Tek klavye yolu hex
         # girdisiydi ve bu hiçbir yerde yazmıyordu.
         self.set_focusable(True)
+        # VALUE_* olmadan AT-SPI kaydırıcıyı "değersiz" gösteriyor ve ok tuşuyla
+        # yapılan değişikliği hiç seslendirmiyordu: SLIDER rolünü ilan edip değeri
+        # yazmamak, rolü hiç vermemekten daha yanıltıcı.
         self.update_property(
-            [Gtk.AccessibleProperty.LABEL],
-            ["Renk çarkı — sol/sağ ton, yukarı/aşağı doygunluk"],
+            [
+                Gtk.AccessibleProperty.LABEL,
+                Gtk.AccessibleProperty.VALUE_MIN,
+                Gtk.AccessibleProperty.VALUE_MAX,
+            ],
+            ["Renk çarkı — sol/sağ ton, yukarı/aşağı doygunluk", 0.0, 360.0],
         )
+        self._announce()
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
         self.add_controller(keys)
@@ -339,7 +370,18 @@ class ColorWheel(Gtk.DrawingArea):
 
     def set_hs(self, hue, sat):
         self.hue, self.sat = hue, sat
+        self._announce()
         self.queue_draw()
+
+    def _announce(self):
+        self.update_property(
+            [Gtk.AccessibleProperty.VALUE_NOW, Gtk.AccessibleProperty.VALUE_TEXT],
+            [
+                self.hue * 360.0,
+                "ton %d derece, doygunluk %%%d"
+                % (round(self.hue * 360), round(self.sat * 100)),
+            ],
+        )
 
     # Diski Cairo'nun mesh gradyanıyla çiziyoruz: merkez beyaz (doygunluk 0),
     # dilim köşeleri saf ton. V=1 iken HSV zaten "beyaz ile saf ton arasında
@@ -413,6 +455,8 @@ class ColorWheel(Gtk.DrawingArea):
         draw_marker(cr, px, py, 8)
 
     def _on_key(self, _ctrl, keyval, _code, state):
+        if has_modifier(state):
+            return Gdk.EVENT_PROPAGATE
         big = bool(state & Gdk.ModifierType.SHIFT_MASK)
         hue_step = 0.05 if big else 0.005
         sat_step = 0.10 if big else 0.02
@@ -420,16 +464,24 @@ class ColorWheel(Gtk.DrawingArea):
             self.hue = (self.hue - hue_step) % 1.0
         elif keyval == Gdk.KEY_Right:
             self.hue = (self.hue + hue_step) % 1.0
-        elif keyval == Gdk.KEY_Up:
-            self.sat = clamp(self.sat + sat_step, 0.0, 1.0)
-        elif keyval == Gdk.KEY_Down:
-            self.sat = clamp(self.sat - sat_step, 0.0, 1.0)
+        elif keyval in (Gdk.KEY_Up, Gdk.KEY_Page_Up):
+            self.sat = clamp(self.sat + (0.10 if keyval == Gdk.KEY_Page_Up else sat_step), 0.0, 1.0)
+        elif keyval in (Gdk.KEY_Down, Gdk.KEY_Page_Down):
+            self.sat = clamp(self.sat - (0.10 if keyval == Gdk.KEY_Page_Down else sat_step), 0.0, 1.0)
+        elif keyval == Gdk.KEY_Home:
+            self.sat = 0.0
+        elif keyval == Gdk.KEY_End:
+            self.sat = 1.0
         else:
             return Gdk.EVENT_PROPAGATE
+        self._announce()
         self.queue_draw()
-        # Tuşa basmak tek ve kesin bir eylem — doğrudan kalıcı uygula. Sürüklemedeki
-        # gibi ara adım yok, o yüzden throttle'a hiç girmiyoruz.
-        self.on_commit()
+        # Eskiden burada doğrudan on_commit vardı: her tuş olayı senkron 'rgb <renk>'
+        # + tam refresh demekti (ölçüldü: ~20 ms). Ok tuşunu basılı tutmak saniyede
+        # ~30 otomatik tekrar üretiyor, yani saniyede ~30 kalıcı disk kaydı ve 30
+        # 'status --json' — sürüklemede RGB_NO_SAVE ile kaçındığımız durumun aynısı.
+        # Artık tuş de önizleme yolundan geçiyor, kalıcı kayıt tuş serisi bitince.
+        self.on_key_step()
         return Gdk.EVENT_STOP
 
     def _set_from_point(self, x, y):
@@ -459,13 +511,14 @@ class ColorWheel(Gtk.DrawingArea):
 class ValueBar(Gtk.DrawingArea):
     """Rengin koyuluğu (HSV 'value'). Lamba parlaklığından ayrı bir şey."""
 
-    def __init__(self, on_change, on_commit):
+    def __init__(self, on_change, on_commit, on_key_step):
         super().__init__(accessible_role=Gtk.AccessibleRole.SLIDER)
         self.value = 1.0
         self.hue = 0.0
         self.sat = 0.0
         self.on_change = on_change
         self.on_commit = on_commit
+        self.on_key_step = on_key_step
         self.set_content_width(VALUE_BAR_W)
         self.set_content_height(WHEEL_SIZE)
         self.set_draw_func(self._draw)
@@ -481,9 +534,14 @@ class ValueBar(Gtk.DrawingArea):
         # birine klavye verip diğerine vermemek Tab sırasını da yarım bırakırdı.
         self.set_focusable(True)
         self.update_property(
-            [Gtk.AccessibleProperty.LABEL],
-            ["Renk koyuluğu — yukarı/aşağı"],
+            [
+                Gtk.AccessibleProperty.LABEL,
+                Gtk.AccessibleProperty.VALUE_MIN,
+                Gtk.AccessibleProperty.VALUE_MAX,
+            ],
+            ["Renk koyuluğu — yukarı/aşağı", 0.0, 100.0],
         )
+        self._announce()
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
         self.add_controller(keys)
@@ -494,7 +552,14 @@ class ValueBar(Gtk.DrawingArea):
 
     def set_value(self, value):
         self.value = value
+        self._announce()
         self.queue_draw()
+
+    def _announce(self):
+        self.update_property(
+            [Gtk.AccessibleProperty.VALUE_NOW, Gtk.AccessibleProperty.VALUE_TEXT],
+            [self.value * 100.0, "koyuluk %%%d" % round(self.value * 100)],
+        )
 
     def set_hs(self, hue, sat):
         self.hue, self.sat = hue, sat
@@ -553,15 +618,29 @@ class ValueBar(Gtk.DrawingArea):
         self.on_commit()
 
     def _on_key(self, _ctrl, keyval, _code, state):
+        if has_modifier(state):
+            return Gdk.EVENT_PROPAGATE
         step = 0.10 if state & Gdk.ModifierType.SHIFT_MASK else 0.02
         if keyval in (Gdk.KEY_Up, Gdk.KEY_Right):
             self.value = clamp(self.value + step, 0.0, 1.0)
         elif keyval in (Gdk.KEY_Down, Gdk.KEY_Left):
             self.value = clamp(self.value - step, 0.0, 1.0)
+        elif keyval == Gdk.KEY_Page_Up:
+            self.value = clamp(self.value + 0.10, 0.0, 1.0)
+        elif keyval == Gdk.KEY_Page_Down:
+            self.value = clamp(self.value - 0.10, 0.0, 1.0)
+        # Kaydırıcı sözleşmesi: Home/End uçlara gider. Bunlar eskiden
+        # EVENT_PROPAGATE dönüyordu, yani klavye kullanıcısı uca tek adımda
+        # gidemiyordu.
+        elif keyval == Gdk.KEY_Home:
+            self.value = 0.0
+        elif keyval == Gdk.KEY_End:
+            self.value = 1.0
         else:
             return Gdk.EVENT_PROPAGATE
+        self._announce()
         self.queue_draw()
-        self.on_commit()
+        self.on_key_step()
         return Gdk.EVENT_STOP
 
 
@@ -589,6 +668,8 @@ class Window(Adw.ApplicationWindow):
         self._toast_obj = None
         self._toast_msg = None
         self._bri_touch = 0
+        self._key_commit_source = None
+        self._profiles_sig = None
 
         self.color_throttle = Throttle(
             THROTTLE_MS,
@@ -662,8 +743,12 @@ class Window(Adw.ApplicationWindow):
         return scroller
 
     def _build_color_section(self):
-        self.wheel = ColorWheel(self._on_color_changing, self._on_color_committed)
-        self.valuebar = ValueBar(self._on_color_changing, self._on_color_committed)
+        self.wheel = ColorWheel(
+            self._on_color_changing, self._on_color_committed, self._on_color_key
+        )
+        self.valuebar = ValueBar(
+            self._on_color_changing, self._on_color_committed, self._on_color_key
+        )
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         row.set_halign(Gtk.Align.CENTER)
@@ -686,7 +771,7 @@ class Window(Adw.ApplicationWindow):
         # — uygulanmamış bir düzenleme hiç görünmüyor. (Odak çıkışında uygulamak da
         # bir seçenekti; Tab'a basmak renk değiştirsin istemedik.)
         hex_focus = Gtk.EventControllerFocus()
-        hex_focus.connect("leave", lambda _c: self._update_readout(self._current_rgb()))
+        hex_focus.connect("leave", self._on_hex_focus_leave)
         self.hex_entry.add_controller(hex_focus)
 
         self.rgb_label = Gtk.Label(label="")
@@ -812,9 +897,19 @@ class Window(Adw.ApplicationWindow):
             self.stack.set_visible_child_name("main")
             self._apply_status(status)
         except (CliError, ValueError, KeyError, TypeError) as e:
-            self.error_page.set_description(
-                "Durum okunamadı: %s" % e if not isinstance(e, CliError) else str(e)
-            )
+            if isinstance(e, CliError):
+                msg = str(e)
+            else:
+                # Ham Python metni ("'NoneType' object is not iterable") kullanıcıya
+                # hiçbir şey söylemiyor. Sebep pratikte Cli.status'ın JSON hatasıyla
+                # aynı: kurulu 'rgb' deponun gerisinde kalmış ve farklı bir şema
+                # basıyor. Aynı eylemi öner, teknik ayrıntıyı parantezde bırak.
+                msg = (
+                    "'rgb status --json' beklenmedik bir şema döndürdü.\n"
+                    "Kurulu 'rgb' sürümü eski olabilir — 'sudo ./install.sh' çalıştır.\n"
+                    "(%s: %s)" % (type(e).__name__, e)
+                )
+            self.error_page.set_description(msg)
             self.stack.set_visible_child_name("error")
 
     def _apply_status(self, status):
@@ -850,6 +945,23 @@ class Window(Adw.ApplicationWindow):
             self.hex_entry.set_text(text)
 
     def _fill_profiles(self, profiles):
+        # Listeyi her seferinde yıkıp kurmak odağı ağaçtan düşürüyordu: bir profilin
+        # "Yükle" düğmesine klavyeyle basınca düğmenin kendisi yok ediliyor, Tab
+        # sırası başa dönüyor ve ekran okuyucu boşa düşüyordu. 'Yükle' zaten listeyi
+        # hiç değiştirmiyor — imza aynıysa hiç dokunmuyoruz.
+        # _max_brightness imzada: alt başlıktaki yüzde ondan hesaplanıyor, LED
+        # değişirse liste bayat kalmasın.
+        sig = (
+            self._max_brightness,
+            [
+                (p["name"], tuple(p["rgb"]) if p["rgb"] else None, p.get("brightness"))
+                for p in profiles
+            ],
+        )
+        if sig == self._profiles_sig:
+            return
+        self._profiles_sig = sig
+
         while True:
             row = self.profile_list.get_row_at_index(0)
             if row is None:
@@ -905,6 +1017,27 @@ class Window(Adw.ApplicationWindow):
         self._update_readout(rgb)
         self.color_throttle.push(rgb)
 
+    def _on_color_key(self):
+        """Klavyeyle bir adım: önizleme hemen, kalıcı kayıt seri bitince.
+
+        Önizleme yolu koyuluk çubuğunun gradyanını da tazeliyor — çarkta klavyeyle
+        ton değiştirince çubuk eski tonda kalıyordu, çünkü o güncelleme yalnızca
+        sürükleme yolunda vardı ve _apply_status'taki "renk değiştiyse taşı"
+        koşulu da (renk eşit olduğu için) atlanıyordu.
+        """
+        self._on_color_changing()
+        if self._key_commit_source is not None:
+            GLib.source_remove(self._key_commit_source)
+        self._key_commit_source = GLib.timeout_add(
+            KEY_COMMIT_MS, self._on_key_commit_timeout
+        )
+
+    def _on_key_commit_timeout(self):
+        self._key_commit_source = None
+        if not self._closed:
+            self._on_color_committed()
+        return GLib.SOURCE_REMOVE
+
     def _on_color_committed(self):
         # Bırakma anı: bekleyen ara adımı at ve rengi RGB_NO_SAVE olmadan bir kez
         # daha uygula. Kalıcı kayıt (ve gerekiyorsa lambayı otomatik açma) burada
@@ -912,6 +1045,14 @@ class Window(Adw.ApplicationWindow):
         self.color_throttle.cancel()
         rgb = self._current_rgb()
         self._run(lambda: self.cli.run(*[str(c) for c in rgb]))
+
+    def _on_hex_focus_leave(self, _ctrl):
+        # Yalnızca odak pencere İÇİNDE başka bir yere geçtiyse geri al. Pencere
+        # tümden etkinliğini kaybettiğinde de 'leave' geliyor: başka uygulamaya
+        # bakıp dönen kullanıcı yazdığı hex'i kaybediyordu (ölçüldü: ikinci bir
+        # pencere açmak alanı '#123456' -> '#802a00' yaptı).
+        if self.is_active():
+            self._update_readout(self._current_rgb())
 
     def _on_hex_activate(self, entry):
         rgb = parse_hex(entry.get_text())
@@ -1055,6 +1196,9 @@ class Window(Adw.ApplicationWindow):
             self._dbus.signal_unsubscribe(self._dbus_sub)
         self.color_throttle.cancel()
         self.bri_throttle.cancel()
+        if self._key_commit_source is not None:
+            GLib.source_remove(self._key_commit_source)
+            self._key_commit_source = None
         return False
 
 
