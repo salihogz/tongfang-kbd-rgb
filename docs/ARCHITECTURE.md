@@ -196,9 +196,29 @@ taraflı, "uyandıktan sonra rengi yaz". Onu bu kalıba sokmak `ExecStart=/bin/t
 gibi boş bir adım eklemek ve asıl işi `ExecStop`'a saklamak demek — aynı sonucu
 daha dolambaçlı anlatan bir ünite.
 
-AÇIK KALAN: `hibernate` tarafı gerçek donanımda hiç denenmedi. Mekanizma aynı
-(`systemd-hibernate.service` de oneshot ve `hibernate.target` ondan sonra sıralı),
-yani suspend'in doğrulanması bunu destekliyor — ama kanıt değil.
+`hibernate` tarafı **bu makinede denenemiyor**, ve sebebi kodda değil kurulumda:
+
+```
+$ swapon --show
+NAME       TYPE       SIZE USED PRIO
+/dev/zram0 partition 15,4G 1,6M  100
+
+$ systemctl hibernate
+Call to Hibernate failed: Not enough suitable swap space for hibernation
+available on compatible block devices and file systems
+```
+
+Tek takas alanı zram, yani RAM'in kendisi — makine kapanınca uçuyor, dolayısıyla
+hibernate imajını tutamaz. `/sys/power/resume` `0:0` ve çekirdek komut satırında
+`resume=` yok; `logind`'in `CanHibernate` çağrısı da `"na"` diyor.
+
+Yani ünitedeki `hibernate.target` satırları bu makinede hiç tetiklenmiyor. Gerçek
+bir takas bölümü (RAM kadar) ve `resume=` parametresi olan bir kurulumda
+mekanizma suspend ile aynı — `systemd-hibernate.service` de oneshot ve
+`hibernate.target` ondan sonra sıralı — ama bu bir çıkarım, ölçüm değil.
+Denemek isteyen `journalctl -u rgb-resume.service -b` çıktısında "Starting..."
+satırının `System returned from sleep operation 'hibernate'` satırından **sonra**
+geldiğini görmeli.
 
 ### `/var/lib/rgb` tehdit modeli
 
