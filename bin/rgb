@@ -216,8 +216,8 @@ msg_init() {
 		[profile_write_failed]='could not write the profile: %s'
 		[profile_saved]="'%s' saved: %s"
 		[profile_missing_hint]="no such profile: %s  (list them with '$PROG_FMT list')"
-		[profile_corrupt]="profile is corrupt: '%s' -> '%s' (expected: R G B [brightness])"
-		[profile_bri_invalid]="invalid brightness in profile: '%s' (%s)"
+		[profile_corrupt]="profile is corrupt: '%s' — expected 'R G B [brightness]' in %s"
+		[profile_bri_invalid]="invalid brightness in profile: %s (expected 0-255 as the 4th field)"
 		[profile_loaded]="'%s' loaded"
 		[profile_missing]='no such profile: %s'
 		[profile_delete_failed]='could not delete the profile: %s'
@@ -281,8 +281,8 @@ msg_init() {
 		[profile_write_failed]='profil yazılamadı: %s'
 		[profile_saved]="'%s' kaydedildi: %s"
 		[profile_missing_hint]="profil yok: %s  ('$PROG_FMT list' ile bak)"
-		[profile_corrupt]="profil bozuk: '%s' -> '%s' (beklenen: R G B [parlaklık])"
-		[profile_bri_invalid]="profildeki parlaklık geçersiz: '%s' (%s)"
+		[profile_corrupt]="profil bozuk: '%s' — %s içinde 'R G B [parlaklık]' bekleniyordu"
+		[profile_bri_invalid]="profildeki parlaklık geçersiz: %s (4. alan 0-255 olmalı)"
 		[profile_loaded]="'%s' yüklendi"
 		[profile_missing]='profil yok: %s'
 		[profile_delete_failed]='profil silinemedi: %s'
@@ -885,11 +885,16 @@ cmd_load() {
 	# Profil dosyası elle düzenlenmiş olabilir; doğrulamadan sysfs'e geçirmeyelim.
 	# Parlaklık da renkten ÖNCE doğrulanmalı: yoksa renk uygulanıp parlaklıkta
 	# ölünce klavye yarı uygulanmış bir durumda kalıyor.
+	# Dosya İÇERİĞİNİ hata mesajına gömmüyoruz, yalnızca yolunu — cmd_restore ile
+	# aynı gerekçe. Buradaki kontrol ile okuma iki ayrı adım (TOCTOU, ARCHITECTURE
+	# §5) ve 'sudo rgb load' ile çalıştırıldığında yarışı kazanan biri, root'un
+	# okuyabildiği başka bir dosyanın satırını hata çıktısına düşürebilirdi.
+	# Teşhis kaybı yok: yol yazıyor, bakmak isteyen dosyaya bakar.
 	valid_rgb_triplet "${vals[0]:-}" "${vals[1]:-}" "${vals[2]:-}" \
-		|| die profile_corrupt "$name" "${vals[*]}"
+		|| die profile_corrupt "$name" "$PROFILE_DIR/$name"
 	if [[ -n ${vals[3]:-} ]]; then
 		valid_brightness_raw "${vals[3]}" \
-			|| die profile_bri_invalid "${vals[3]}" "$PROFILE_DIR/$name"
+			|| die profile_bri_invalid "$PROFILE_DIR/$name"
 	fi
 
 	apply_color "${vals[0]} ${vals[1]} ${vals[2]}" 0
@@ -900,7 +905,12 @@ cmd_load() {
 cmd_delete() {
 	local name=${1-}
 	require_profile_name "$name" delete
-	[[ -e $PROFILE_DIR/$name ]] || die profile_missing "$name"
+	# '-e' sembolik linki takip eder, yani sarkan link için YANLIŞ döner. Yalnızca
+	# '-e' bakıldığında hedefi silinmiş bir link "profil yok" diyip silinemiyordu:
+	# 'list' onu gizliyor, 'load' reddediyor, 'delete' bulamıyor — dizinde
+	# CLI'dan hiç kurtulunamayan bir hayalet dosya kalıyordu. '-L' de soruyoruz;
+	# 'rm' linkin kendisini siler, hedefine dokunmaz, o yüzden bu güvenli.
+	[[ -e $PROFILE_DIR/$name || -L $PROFILE_DIR/$name ]] || die profile_missing "$name"
 	rm -f -- "$PROFILE_DIR/$name" 2>/dev/null || die profile_delete_failed "$name"
 	say profile_deleted "$name"
 }

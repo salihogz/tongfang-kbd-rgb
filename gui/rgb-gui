@@ -499,6 +499,10 @@ class Cli:
             (c for c in candidates if c and os.access(c, os.X_OK)), None
         )
         self.last_warning = ""
+        # Anahtar başına en fazla bir uçuşan süreç, artı bekleyen son değer.
+        # Gerekçe spawn()'da.
+        self._inflight = {}
+        self._queued = {}
         if not self.path:
             raise CliError(_("rgb_not_found"))
 
@@ -563,8 +567,30 @@ class Cli:
             # "Expecting value: line 1 column 1" gibi bir şey görüyordu.
             raise CliError(_("bad_json", self.path, e)) from e
 
-    def spawn(self, args, no_save, on_error):
-        """Asenkron çalıştır — sürükleme sırasında arayüz asla bloklanmamalı."""
+    def spawn(self, args, no_save, on_error, key):
+        """Asenkron çalıştır — sürükleme sırasında arayüz asla bloklanmamalı.
+
+        `key` aynı sysfs değerini yazan çağrıları ("color" / "brightness")
+        gruplar ve o grup içinde **sıra garantisi** verir: bir süreç uçarken
+        gelen yeni değer beklemeye alınır, bekleyen varsa üzerine yazılır.
+
+        Throttle son değeri kuyruk seviyesinde seçiyor ama süreç seviyesinde
+        seçmiyordu: iki 'rgb' arka arkaya doğuruluyor ve hangisinin önce
+        yazacağı çekirdeğin zamanlayıcısına kalıyordu. Yük altında eski değeri
+        taşıyan süreç sonra inebiliyor —
+
+            t=132  spawn(v2) önizleme
+            t=140  bırakma -> senkron rgb v3 (kalıcı kayıt)
+            t=143  v2 nihayet sysfs'e yazıyor
+
+        — ve LED v2'de kalırken /var/lib/rgb/color v3 oluyor. Kullanıcının
+        gördüğü şey "bıraktığım renk tutmadı", bir sonraki boot'ta da renk
+        kendiliğinden değişmiş gibi görünüyor. Parlaklıkta daha kötü: orada
+        arkadan gelen bir kalıcı çağrı yok, yanlış değer öylece kalıyor.
+        """
+        if key in self._inflight:
+            self._queued[key] = (args, no_save, on_error)
+            return
         launcher = Gio.SubprocessLauncher.new(
             Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE
         )
@@ -576,20 +602,45 @@ class Cli:
         try:
             proc = launcher.spawnv([self.path, *args])
         except GLib.Error as e:
+            # Kuyruğu da boşalt: doğuramadıysak (LED gitti, izin gitti) bekleyen
+            # adım da patlar ve bir sonraki spawn'ı sonsuza dek bloklamamalı.
+            self._queued.pop(key, None)
             on_error(e.message)
             return
+        self._inflight[key] = proc
 
         def done(p, res):
+            self._inflight.pop(key, None)
             try:
                 ok, _out, err = p.communicate_utf8_finish(res)
             except GLib.Error as e:
+                self._queued.pop(key, None)
                 on_error(e.message)
                 return
             if ok and not p.get_successful():
                 lines = (err or "").strip().splitlines()
                 on_error(lines[0] if lines else _("cmd_failed", " ".join(args)))
+            nxt = self._queued.pop(key, None)
+            if nxt is not None:
+                self.spawn(*nxt, key=key)
 
         proc.communicate_utf8_async(None, None, done)
+
+    def settle(self, key):
+        """Kalıcı yazımdan ÖNCE çağrılır: o anahtardaki önizlemeyi bitir.
+
+        Bekleyeni atıyoruz (son sözü çağıran söyleyecek), uçanı bekliyoruz.
+        Bloklama süresi bir 'rgb' çalışması kadar — ölçülen 2.1 ms, yani
+        bırakma anında görünmez. Beklemeden kalıcı değeri yazmak, yukarıdaki
+        t=143 senaryosunu açık bırakırdı.
+        """
+        self._queued.pop(key, None)
+        proc = self._inflight.get(key)
+        if proc is not None:
+            try:
+                proc.wait(None)
+            except GLib.Error:
+                pass
 
 
 class Throttle:
@@ -1065,13 +1116,19 @@ class Window(Adw.ApplicationWindow):
         self.color_throttle = Throttle(
             THROTTLE_MS,
             lambda rgb: self.cli.spawn(
-                [str(c) for c in rgb], no_save=True, on_error=self._preview_error
+                [str(c) for c in rgb],
+                no_save=True,
+                on_error=self._preview_error,
+                key="color",
             ),
         )
         self.bri_throttle = Throttle(
             THROTTLE_MS,
             lambda pct: self.cli.spawn(
-                ["brightness", str(pct)], no_save=False, on_error=self._toast
+                ["brightness", str(pct)],
+                no_save=False,
+                on_error=self._toast,
+                key="brightness",
             ),
         )
 
@@ -1444,6 +1501,9 @@ class Window(Adw.ApplicationWindow):
         # daha uygula. Kalıcı kayıt (ve gerekiyorsa lambayı otomatik açma) burada
         # olur; sürükleme boyunca hiçbir şey diske yazılmaz.
         self.color_throttle.cancel()
+        # Uçandaki önizleme bitmeden kalıcı değeri yazma: sıra ters dönerse LED
+        # eski adımda kalıp durum dosyası yeniye geçiyor (bkz. Cli.spawn).
+        self.cli.settle("color")
         rgb = self._current_rgb()
         self._run(lambda: self.cli.run(*[str(c) for c in rgb]))
 
@@ -1714,6 +1774,7 @@ class Window(Adw.ApplicationWindow):
             # refresh() ile pencereyi tazeliyor. Kapanmakta olan pencerede widget
             # dokunmanın yeri yok; burada tek gereken kalıcı kayıt. Hata da
             # yutuluyor, çünkü gösterilecek bir toast'ın ömrü kalmadı.
+            self.cli.settle("color")
             try:
                 self.cli.run(*[str(c) for c in self._current_rgb()])
             except CliError:

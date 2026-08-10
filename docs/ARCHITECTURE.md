@@ -154,6 +154,52 @@ Bu tek başına yeterli değil: ünite `multi-user.target` ile de etkin, yani LE
 yokken de çalışabiliyor. İkinci katman `rgb restore --wait` — LED düğümünü 20 × 0.5 sn
 bekliyor. Birinci katman doğru anı yakalar, ikincisi yanlış anda çalışırsa kurtarır.
 
+### Uyku sonrası: `After=suspend.target` neden "uyandıktan sonra" demek
+
+`rgb-resume.service` hem `After=` hem `WantedBy=` ile `suspend.target`'a bağlı ve bu,
+"o zaman ünite uykuya DALARKEN çalışıyor" diye iki ayrı incelemede rapor edildi.
+Yanlış — ama sezgiye aykırı olduğu için burada duruyor, yoksa üçüncü kez rapor edilir.
+
+Zincir şöyle (`systemctl show suspend.target -p After -p Requires` ve
+`systemctl cat systemd-suspend.service` ile doğrulanır):
+
+```
+sleep.target
+   ↓ After
+systemd-suspend.service      Type=oneshot, ExecStart=systemd-sleep suspend
+   ↓ After                   ^ bu süreç uykuyu KAPSAR: makine burada donar,
+suspend.target                 uyanınca aynı süreç geri döner ve biter
+   ↓ After
+rgb-resume.service
+```
+
+Kritik ayrıntı `systemd-suspend.service`'in oneshot olması. Uykuya dalma ve uyanma
+tek bir sürecin içinde: `ExecStart` uykudan önce başlıyor, uyandıktan sonra bitiyor.
+`suspend.target` ondan **sonra** sıralandığı için, hedefe `After=` ile bağlanan her
+şey uyanma tarafında koşar. `WantedBy=` de bizi aynı işleme (transaction) sokar,
+sıralamayı `After=` söyler — ikisi farklı şeyler ve burada ikisi de gerekli.
+
+Bu makinenin kendi günlüğü:
+
+```
+19:32:57.157  Reached target Sleep.
+19:52:51.176  systemd-sleep[49834]: System returned from sleep operation 'suspend'.
+19:52:51.184  Starting Uyku sonrası klavye RGB rengini geri yükle...
+```
+
+Yirmi dakika uyku, ünite uyanmadan **7,7 ms sonra** başlıyor.
+
+İncelemede önerilen alternatif — `Before=sleep.target` + `RemainAfterExit=yes` +
+`ExecStop=` — systemd'nin *uyku öncesi/sonrası çift kancası* için tarif ettiği
+kalıp: uykuya dalmadan önce bir şey yapıp uyanınca geri almak. Bizim işimiz tek
+taraflı, "uyandıktan sonra rengi yaz". Onu bu kalıba sokmak `ExecStart=/bin/true`
+gibi boş bir adım eklemek ve asıl işi `ExecStop`'a saklamak demek — aynı sonucu
+daha dolambaçlı anlatan bir ünite.
+
+AÇIK KALAN: `hibernate` tarafı gerçek donanımda hiç denenmedi. Mekanizma aynı
+(`systemd-hibernate.service` de oneshot ve `hibernate.target` ondan sonra sıralı),
+yani suspend'in doğrulanması bunu destekliyor — ama kanıt değil.
+
 ### `/var/lib/rgb` tehdit modeli
 
 Dizin `video` grubuna yazılabilir (§5), yani "grup üyesi bir başkası" bir saldırgan
@@ -161,7 +207,7 @@ adayı. Somut endişe şu: `>` sembolik linki **takip eder** ve sarkan linkte he
 oluşturur, dolayısıyla oraya link koyan biri `sudo rgb ...` çağrısına root olarak
 keyfi bir dosyayı yazdırabilirdi.
 
-Üç ayrı savunma var ve üçü de `tests/run.sh`'ta:
+Dört ayrı savunma var ve dördü de `tests/run.sh`'ta:
 
 1. **Yazma yolları link kontrol eder** — `save_state` ve `cmd_save`. Önceden
    yerleştirilmiş link (asıl ulaşılabilir saldırı) yakalanır, hedefe dokunulmaz.
@@ -172,6 +218,13 @@ keyfi bir dosyayı yazdırabilirdi.
    yalnızca dosyanın sahibine, dizinin sahibine ve root'a açık. Yani var olan bir
    `color` dosyası, sahibi olmayan bir grup üyesi tarafından linkle
    **değiştirilemez**.
+4. **Hiçbir hata mesajı dosya içeriği taşımaz** — yalnızca yolu. `restore_corrupt`
+   bunu baştan yapıyordu, `profile_corrupt` ve `profile_bri_invalid` yapmıyordu:
+   ikisi de okudukları satırı mesaja gömüyordu. Kural şu — 2. maddedeki kontrol
+   ile okuma iki ayrı adım olduğu sürece, o kontrolü kazanan biri root'un
+   okuyabildiği bir dosyanın satırını `sudo rgb load` çıktısına (ya da journal'a)
+   düşürebilir. İçeriği hiç basmamak bu kanalı savunmadan bağımsız kapatıyor ve
+   teşhisten bir şey götürmüyor: yol mesajda, bakmak isteyen dosyaya bakar.
 
 Geriye kalan artık risk dürüstçe şu: kontrol ile yazma iki ayrı adım (TOCTOU) ve
 aradaki mikrosaniyelik pencerede dosya değiştirilebilir. Sömürmek için saldırganın
@@ -252,6 +305,39 @@ Arayüz tarafındaki sözleşme üç durumlu ve her ikisi de bilerek yazıldı:
 Yani kural şu: **arayüz hiçbir zaman miras alınan değere güvenmez, her çağrıda
 kendi kararını yazar.** Dil geçirmedeki gerekçenin (§8) aynısı — ayrışabilecek
 iki kaynak varsa, arayüz olanı kazandırır.
+
+### "Son değer kazanır" iki seviyede ayrı ayrı gerekiyor
+
+`Throttle` son değeri **kuyruk** seviyesinde seçiyor: ara adımlar hiç doğmuyor.
+Bu yetmiyordu, çünkü doğan süreçlerin **iniş sırası** garanti değildi. `spawn`
+fire-and-forget'ti; arka arkaya doğurulan iki `rgb`'den hangisinin önce
+`multi_intensity`'ye yazacağı çekirdeğin zamanlayıcısına kalıyordu:
+
+```
+t=132  spawn(v2)  önizleme
+t=140  bırakma -> senkron rgb v3  (kalıcı kayıt burada)
+t=143  v2 nihayet sysfs'e yazıyor
+```
+
+Sonuç: LED `v2`'de, `/var/lib/rgb/color` `v3`'te. Kullanıcının gördüğü "bıraktığım
+renk tutmadı", bir sonraki boot'ta da `rgb restore` `v3`'ü yazdığı için renk
+kendiliğinden değişmiş gibi görünüyor. Parlaklık tarafı daha kötü: orada arkadan
+gelen bir kalıcı çağrı yok, ters dönen sıra yanlış değeri **kalıcı** bırakıyor.
+
+İki seviyeli sözleşme:
+
+| Seviye | Mekanizma | Garanti |
+|---|---|---|
+| kuyruk | `Throttle` | saniyede en fazla 15 çağrı, aradakiler atılır |
+| süreç | `Cli.spawn(..., key=)` | anahtar başına **tek uçan süreç**; uçarken gelen değer bekler, bekleyenin üzerine yazılır |
+| bırakma | `Cli.settle(key)` | kalıcı yazımdan önce uçanı bekler, bekleyeni atar |
+
+`key` aynı sysfs değerini yazanları grupluyor (`"color"` / `"brightness"`).
+Hepsini tek kuyruğa koymak renk önizlemesinin parlaklığı bekletmesi demekti —
+farklı dosyalar, aralarında sıralanacak bir şey yok.
+
+`settle`'ın bedeli bırakma anında bir `rgb` çalışması kadar bloklama (ölçülen
+2,1 ms), yani insan hızında görünmez. Beklememenin bedeli yukarıdaki `t=143`.
 
 ### Ton çubuğu neden HSV "value" değil
 

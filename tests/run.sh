@@ -273,6 +273,41 @@ check "save sembolik linki ezmez" "kurban" "$(cat "$TMP/kurban")"
 check "list sembolik linki göstermez" "" \
 	"$("$RGB" list | grep -c '^  link ' | tr -d '0')"
 
+# Hayalet profil: hedefi olmayan bir sembolik link. '[[ -e ]]' linki takip ettiği
+# için sarkan linkte YANLIŞ dönüyordu ve 'delete' "profil yok" diyordu — list
+# gizliyor, load reddediyor, delete bulamıyor: CLI'dan hiç kurtulunamayan bir
+# dosya. 'rm' linkin kendisini siler, hedefine dokunmaz.
+reset_led
+ln -s /nonexistent/hedef "$TMP/state/profiles/hayalet"
+check_rc "sarkan sembolik profil silinebilir" 0 "$RGB" delete hayalet
+check "sarkan link gerçekten silindi" "yok" \
+	"$([[ -e $TMP/state/profiles/hayalet || -L $TMP/state/profiles/hayalet ]] \
+		&& echo var || echo yok)"
+# Karşı kontrol: gerçekten olmayan profil hâlâ hata vermeli. '-L' eklerken
+# koşulun tamamen doğruya kaymadığını bu doğruluyor.
+check_rc "olmayan profil silinemez" 1 "$RGB" delete hicyok
+# Silme, linkin hedefine dokunmamalı.
+reset_led
+printf 'kurban2\n' >"$TMP/kurban2"
+ln -s "$TMP/kurban2" "$TMP/state/profiles/link2"
+"$RGB" delete link2 >/dev/null 2>&1
+check "silme linkin hedefini silmez" "kurban2" "$(cat "$TMP/kurban2")"
+
+# Bozuk profil hatası dosya İÇERİĞİNİ basmamalı, yalnızca yolunu. 'sudo rgb load'
+# ile çalıştırıldığında TOCTOU penceresini kazanan biri root'un okuyabildiği bir
+# dosyanın satırını hata çıktısına düşürebiliyordu (cmd_restore aynı kararı çoktan
+# vermişti). Teşhis kaybı yok: yol mesajda.
+reset_led
+printf 'gizli-sir-satiri\n' >"$TMP/state/profiles/sizinti"
+check "bozuk profil hatası içeriği basmaz" "" \
+	"$("$RGB" load sizinti 2>&1 | grep -F 'gizli-sir-satiri')"
+check "bozuk profil hatası yolu basar" "1" \
+	"$("$RGB" load sizinti 2>&1 | grep -cF "$TMP/state/profiles/sizinti")"
+printf '0 0 255 abc\n' >"$TMP/state/profiles/brisiz"
+check "geçersiz parlaklık hatası içeriği basmaz" "" \
+	"$("$RGB" load brisiz 2>&1 | grep -F 'abc')"
+rm -f "$TMP/state/profiles/sizinti" "$TMP/state/profiles/brisiz"
+
 # --- mutasyon testinde yakalanmayan boşluklar --------------------------------
 # Aşağıdakilerin hepsi kodda doğru davranıyordu ama hiçbir test kontrol etmiyordu:
 # ilgili satır silindiğinde 68 testin hepsi geçiyordu.
@@ -593,6 +628,79 @@ print("sıra doğru" if 0 <= run_at < closed_at else
 	# miras yoluyla kaydı atlıyordu. İki dal da açıkça kurulmalı.
 	check "spawn RGB_NO_SAVE'i iki dalda da kurar" "1" \
 		"$(grep -cF '"1" if no_save else "0"' "$SRC/gui/rgb-gui")"
+
+	# --- önizleme süreçlerinin sırası ---------------------------------------
+	# Throttle son değeri KUYRUK seviyesinde seçiyordu, süreç seviyesinde değil:
+	# arka arkaya doğurulan iki 'rgb'den hangisinin önce sysfs'e yazacağı
+	# çekirdeğin zamanlayıcısına kalıyordu. Eski değeri taşıyan süreç sonra
+	# inince LED eski adımda kalıp durum dosyası yeniye geçiyordu.
+	#
+	# Sahte 'rgb': ilk argümanı gecikmeyi belirliyor, sonra adını günlüğe yazıyor.
+	# Gerçek yarışı beklemek yerine tersini garanti ediyoruz — 'yavas' 0.3 sn
+	# uyuyor, yani sırasız bir uygulamada kesinlikle sonuncu yazar.
+	mkdir -p "$TMP/gui"
+	cat >"$TMP/gui/rgb" <<-'FAKE'
+		#!/usr/bin/env bash
+		[[ $1 == yavas ]] && sleep 0.3
+		printf '%s\n' "$1" >>"$GUI_LOG"
+		exit 0
+	FAKE
+	chmod 755 "$TMP/gui/rgb"
+	gui_race() {
+		rm -f "$TMP/gui/log"
+		GUI_LOG=$TMP/gui/log RGB_BIN=$TMP/gui/rgb gui_py "$1"
+	}
+
+	# Sıra: 'yavas' önce doğduysa önce yazmalı. Aradaki 'orta' atılıyor —
+	# son değer kazanıyor, ama süreç seviyesinde.
+	check "önizleme süreçleri sırayla iniyor" "yavas hizli" \
+		"$(gui_race 'from gi.repository import GLib
+import os
+c = g.Cli()
+loop = GLib.MainLoop()
+for a in ("yavas", "orta", "hizli"):
+    c.spawn([a], no_save=True, on_error=lambda m: None, key="color")
+GLib.timeout_add(1500, lambda: (loop.quit(), False)[1])
+loop.run()
+print(open(os.environ["GUI_LOG"]).read().replace(chr(10), " ").strip())')"
+
+	# Farklı anahtarlar birbirini beklemez: renk önizlemesi parlaklığı
+	# kuyruğa almamalı, ikisi ayrı sysfs değeri yazıyor.
+	check "farklı anahtarlar birbirini bloklamaz" "hizli yavas" \
+		"$(gui_race 'from gi.repository import GLib
+import os
+c = g.Cli()
+loop = GLib.MainLoop()
+c.spawn(["yavas"], no_save=True, on_error=lambda m: None, key="color")
+c.spawn(["hizli"], no_save=False, on_error=lambda m: None, key="brightness")
+GLib.timeout_add(1500, lambda: (loop.quit(), False)[1])
+loop.run()
+print(open(os.environ["GUI_LOG"]).read().replace(chr(10), " ").strip())')"
+
+	# Bırakma anı: kalıcı yazımdan önce settle() uçandaki önizlemeyi bekler ve
+	# bekleyeni atar. Beklemezse kalıcı değer yazıldıktan SONRA önizleme iniyor.
+	check "settle önizlemeyi bekler, bekleyeni atar" "yavas kalici" \
+		"$(gui_race 'from gi.repository import GLib
+import os
+c = g.Cli()
+c.spawn(["yavas"], no_save=True, on_error=lambda m: None, key="color")
+c.spawn(["atilacak"], no_save=True, on_error=lambda m: None, key="color")
+c.settle("color")
+open(os.environ["GUI_LOG"], "a").write("kalici" + chr(10))
+loop = GLib.MainLoop()
+GLib.timeout_add(600, lambda: (loop.quit(), False)[1])
+loop.run()
+print(open(os.environ["GUI_LOG"]).read().replace(chr(10), " ").strip())')"
+
+	# Renk kalıcı yazımı settle'sız yapılırsa yukarıdaki yarış geri gelir.
+	check "_on_color_committed settle çağırıyor" "var" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.Window._on_color_committed)
+print("var" if "settle" in src else "yok")')"
+	check "_on_close settle çağırıyor" "var" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.Window._on_close)
+print("var" if "settle" in src else "yok")')"
 
 	# _open_preferences bir süre koşulsuzdu ve doğru çalışıyor görünüyordu, çünkü
 	# _rebuild'in tek çağıranı tercihler diyaloğuydu. do_activate da buraya girince
