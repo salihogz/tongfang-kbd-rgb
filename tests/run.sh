@@ -926,6 +926,59 @@ run_mod "$MODT/yorum.conf"
 check "yorumlanmış satır 'var' sayılmıyor" "1" \
 	"$(grep -cxE '[[:space:]]*clevo_wmi[[:space:]]*' "$MODT/yorum.conf")"
 
+# --- bağımlılık kontrolü -----------------------------------------------------
+# Aynı yöntem: dizileriyle birlikte çıkarıp sahte PATH ile koşuyoruz. Sınanan
+# davranış "eksik bağımlılığı kurulum HİÇBİR ŞEY yazmadan önce söyler" — eskiden
+# PyGObject kontrolü arayüz kurulduktan sonraydı ve kullanıcı "Kurulum tamam"
+# ile açılmayan bir menü girdisini birlikte alıyordu.
+dep_fn=$(sed -n '/^readonly DEP_REQUIRED=(/,/^}/p' "$SRC/install.sh")
+check "check_deps install.sh'tan çıkarıldı" "geldi" \
+	"$([[ -n $dep_fn ]] && echo geldi)"
+
+# shellcheck disable=SC2329
+run_deps() { ( say() { printf '%s\n' "$*"; }; eval "$dep_fn"; PATH=$1 check_deps ); }
+
+check_rc "bağımlılıklar tamken geçiyor" 0 run_deps "$PATH"
+# Boş PATH: 'command -v' hiçbirini bulamaz. Kabuk yerleşiği olmayan her komut
+# eksik sayılmalı ve çıkış kodu 1 olmalı.
+check_rc "eksik zorunlu bağımlılıkta duruyor" 1 run_deps /nonexistent
+check "eksik komutlar tek tek adlandırılıyor" "5" \
+	"$(run_deps /nonexistent 2>&1 | grep -c '^  - ')"
+check "eksik bağımlılık paket adını söylüyor" "1" \
+	"$(run_deps /nonexistent 2>&1 | grep -cF 'systemctl  (systemd)')"
+# Hiçbir dosyaya dokunulmadığı mesajda açıkça yazmalı: kullanıcı yarım kurulum
+# olup olmadığını bilmeden ikinci kez çalıştırmaya çekiniyor.
+check "durma mesajı yarım kurulum olmadığını söylüyor" "1" \
+	"$(run_deps /nonexistent 2>&1 | grep -c 'dokunmadan')"
+
+# İsteğe bağlı olanlar DURDURMAMALI. Ayrım bilerek: arayüzü hiç istemeyip
+# yalnızca CLI kullanan biri, python-gobject yok diye kurulumdan olmamalı.
+DEPT="$TMP/deps"; mkdir -p "$DEPT"
+for c in install getent modprobe systemctl udevadm; do
+	printf '#!/bin/sh\nexit 0\n' >"$DEPT/$c"; chmod 755 "$DEPT/$c"
+done
+check_rc "isteğe bağlı bağımlılık eksikken kurulum sürüyor" 0 run_deps "$DEPT"
+check "eksik isteğe bağlı bağımlılık uyarı olarak bildiriliyor" "3" \
+	"$(run_deps "$DEPT" 2>&1 | grep -c "^UYARI: '")"
+# Uyarı ne kaybedildiğini de söylemeli; yalnızca ad vermek kullanıcıyı
+# "kurayım mı" sorusuyla baş başa bırakıyordu.
+check "gdbus uyarısı sonucu anlatıyor" "1" \
+	"$(run_deps "$DEPT" 2>&1 | grep -c 'GNOME kaydırıcısı')"
+
+# check_deps sistemi DEĞİŞTİREN İLK adımdan önce koşmalı. İlk yazılan hâli
+# yalnızca "arayüz kurulumundan önce mi" diye soruyordu ve çağrıyı 'ensure_
+# modules_load'un arkasına taşıyan mutasyonu yeşil geçiriyordu — testin kendisi
+# gerilemeyi kaçırıyordu. Şimdi ilk mutasyon satırını kod içinde arıyor, yani
+# yeni bir yazma adımı eklendiğinde de geçerli kalıyor.
+#
+# 'modprobe' de mutasyon sayılıyor: modül yüklemek sistem durumu değiştirmek ve
+# zaten DEP_REQUIRED'da, yani kontrol ondan da önce olmalı.
+check "check_deps ilk yazma adımından önce" "önce" \
+	"$(awk '/^check_deps \|\| exit 1$/ { d = NR }
+	        !w && /^[[:space:]]*(install -D|modprobe |ensure_modules_load |rm -f \/etc|systemctl enable)/ { w = NR }
+	        END { print (d && w && d < w) ? "önce" : "sonra (check_deps=" d " ilk yazma=" w ")" }' \
+		"$SRC/install.sh")"
+
 # --- statik çözümleme --------------------------------------------------------
 
 section "Statik çözümleme"

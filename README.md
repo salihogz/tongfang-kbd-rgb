@@ -87,8 +87,18 @@ doğrudan dokunmaz.
 - `tuxedo-drivers-dkms` (AUR) kurulu olmalı
 - `clevo_wmi` modülü yüklenebilmeli — **RGB'nin görünmemesinin bir numaralı sebebi budur**
 - Kullanıcı `video` grubunda olmalı (kurulum kontrol eder)
-- Yalnızca arayüz için: `python-gobject`, `python-cairo`, `gtk4`, `libadwaita`
-  (CLI bunlar olmadan da tam çalışır)
+
+`sudo ./install.sh` daha ilk adımda bunları tek tek kontrol eder ve eksik olanı
+paket adıyla söyler. Ayrım şu: zorunlu olanlardan biri eksikse kurulum **hiçbir
+dosyaya dokunmadan** durur, isteğe bağlı olanlar yalnızca uyarı üretir.
+
+| Bağımlılık | Paket | Eksikse |
+|---|---|---|
+| `install`, `getent`, `modprobe`, `systemctl`, `udevadm` | `coreutils` `glibc` `kmod` `systemd` | **kurulum durur** |
+| `gdbus` | `glib2` | parlaklık UPower yerine sysfs'e yazılır, GNOME kaydırıcısı gerçeklikten kopar |
+| `python-gobject` `python-cairo` `gtk4` `libadwaita` | aynı adlar | arayüz (`rgb-gui`) açılmaz — CLI tam çalışır |
+| `runuser` | `util-linux` | kurulum sonrası kendi kendine test atlanır |
+| `update-desktop-database` | `desktop-file-utils` | menü girdisi bir sonraki oturuma kadar görünmeyebilir |
 
 ## Kurulum
 

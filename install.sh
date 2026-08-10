@@ -31,6 +31,67 @@ readonly LED=/sys/class/leds/rgb:kbd_backlight
 
 say() { printf '  %s\n' "$*"; }
 
+# Bağımlılıklar iki sınıf ve ayrım bilerek yapılıyor: eksikliği kurulumu
+# anlamsız kılanlar (zorunlu) ile yokluğunda araç çalışmaya devam edenler
+# (isteğe bağlı). Hepsini aynı kefeye koyup her eksikte durmak, arayüzü hiç
+# istemeyip yalnızca CLI kullanan birini engellerdi.
+#
+# Biçim:  komut:paket[:eksikse ne olur]
+# Paket adları Arch/CachyOS'a göre; depo zaten o platformu hedefliyor.
+readonly DEP_REQUIRED=(
+	"install:coreutils"
+	"getent:glibc"
+	"modprobe:kmod"
+	"systemctl:systemd"
+	"udevadm:systemd"
+)
+readonly DEP_OPTIONAL=(
+	"gdbus:glib2:parlaklık UPower yerine doğrudan sysfs'e yazılır, GNOME kaydırıcısı gerçeklikten kopar"
+	"runuser:util-linux:kurulum sonrası kendi kendine test atlanır"
+	"update-desktop-database:desktop-file-utils:menü girdisi bir sonraki oturuma kadar görünmeyebilir"
+)
+
+# Yolu/komutları parametre almıyor ama dizileriyle birlikte tek parça çıkarılabilir
+# olsun diye burada duruyor: tests/run.sh ensure_modules_load'da olduğu gibi
+# fonksiyonu sed ile çıkarıp sahte bir PATH ile koşuyor.
+check_deps() {
+	local entry cmd pkg rest why missing=()
+
+	for entry in "${DEP_REQUIRED[@]}"; do
+		cmd=${entry%%:*}; pkg=${entry#*:}
+		command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd  ($pkg)")
+	done
+	if (( ${#missing[@]} > 0 )); then
+		echo "HATA: zorunlu komutlar eksik:" >&2
+		printf '  - %s\n' "${missing[@]}" >&2
+		echo "Kurulum hiçbir dosyaya dokunmadan durdu." >&2
+		return 1
+	fi
+	say "zorunlu komutlar tamam (${#DEP_REQUIRED[@]} adet)"
+
+	for entry in "${DEP_OPTIONAL[@]}"; do
+		cmd=${entry%%:*}; rest=${entry#*:}; pkg=${rest%%:*}; why=${rest#*:}
+		command -v "$cmd" >/dev/null 2>&1 \
+			|| say "UYARI: '$cmd' yok ($pkg) — $why"
+	done
+
+	# Arayüz PyGObject'e bağlı. Bu kontrol eskiden arayüz KURULDUKTAN sonra
+	# yapılıyordu: eksikse kullanıcı "Kurulum tamam" mesajıyla açılmayan bir menü
+	# girdisini birlikte alıyor ve sebebini kodda arıyordu. Yine durdurmuyoruz —
+	# CLI tek başına çalışır ve asıl iş odur — ama en baştan söylüyoruz.
+	if ! command -v python3 >/dev/null 2>&1; then
+		say "UYARI: python3 yok — arayüz (rgb-gui) açılmaz, CLI çalışır"
+	elif ! python3 -c 'import gi, cairo
+gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")' 2>/dev/null; then
+		say "UYARI: arayüzün bağımlılıkları eksik — rgb-gui açılmaz, CLI çalışır"
+		say "       kur:  sudo pacman -S python-gobject python-cairo gtk4 libadwaita"
+	fi
+	return 0
+}
+
+echo "==> Bağımlılıklar"
+check_deps || exit 1
+
 echo "==> Ön kontrol"
 # Kuracağımız her dosyayı ÖNCE doğrula. Yarım kurulum en kötü durum: yeni CLI +
 # eski udev kuralı gibi bir karışım, "kurulum başarılı" dedikten sonra çalışmayan
@@ -94,13 +155,9 @@ install -Dm644 "$SRC/gui/dev.salih.RgbKbd.desktop" \
 command -v update-desktop-database >/dev/null 2>&1 \
 	&& update-desktop-database -q /usr/share/applications 2>/dev/null || true
 say "/usr/local/bin/rgb-gui + uygulama menüsü girdisi"
-
-# Arayüz PyGObject'e bağlı. Eksikse kurulumu durdurmuyoruz — CLI tek başına
-# çalışır ve asıl iş odur; ama sessizce çalışmayan bir menü girdisi bırakmak
-# "kurdum ama açılmıyor" demektir, o yüzden burada söylüyoruz.
-if ! python3 -c 'import gi, cairo; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1")' 2>/dev/null; then
-	say "UYARI: arayüzün bağımlılıkları eksik. Kur:  sudo pacman -S python-gobject python-cairo gtk4 libadwaita"
-fi
+# Arayüzün bağımlılık uyarısı buradaydı, artık en başta (check_deps): eksikliği
+# kurulum bittikten sonra söylemek, kullanıcıya "Kurulum tamam" ile açılmayan bir
+# menü girdisini aynı anda vermek demekti.
 
 echo "==> Durum dizini"
 # 3775 = setgid + sticky. setgid: içeride oluşan dosyalar 'video' grubunu miras
