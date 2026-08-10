@@ -54,5 +54,9 @@ else
 	echo "/var/lib/rgb korundu (silmek için: --purge)"
 fi
 
+# Tilde bilerek tırnak içinde ve genişlemiyor: bu bir yol değil, kullanıcıya
+# gösterilen metin. $HOME'a genişletmek, sudo ile kaldıranın evini yazardı —
+# oysa dosya kullanıcının evinde ve mesajın okuru o.
+# shellcheck disable=SC2088
 echo "~/.config/rgb korundu (dil ve tema tercihi — kullanıcıya ait, elle silinir)"
 echo "Kaldırıldı. clevo_wmi otomatik yüklemesi dokunulmadan bırakıldı."

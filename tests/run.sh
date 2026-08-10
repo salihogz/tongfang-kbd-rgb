@@ -20,7 +20,12 @@ set -uo pipefail
 # Locale'e bakan vakalar (tr_TR bölümü, Dil bölümü) bunu kendi çağrılarında eziyor.
 export LC_ALL=C
 
-readonly SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# Atama ile readonly ayrı — install.sh'daki aynı sebep. Burada set -e de yok,
+# o yüzden hata elle yakalanıyor: SRC boş kalsaydı paket $SRC/bin/rgb'yi
+# /bin/rgb diye arayıp "dosya yok" değil, sessizce yanlış şeyi test ederdi.
+SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd) \
+	|| { echo "Kaynak dizin çözülemedi" >&2; exit 1; }
+readonly SRC
 readonly RGB="$SRC/bin/rgb"
 TMP=$(mktemp -d) || { echo "mktemp başarısız" >&2; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
@@ -654,6 +659,9 @@ reset_led; check_rc "restore --bekle yazım hatası yakalanır" 1 "$RGB" restore
 
 section "JSON"
 reset_led
+# $0 bilerek tek tırnak içinde: genişlemesi gereken yer alt kabuk, burası değil.
+# Yol ayrı argüman olarak geçiyor ki içinde boşluk olan bir $SRC bölünmesin.
+# shellcheck disable=SC2016
 check_rc "status --json geçerli JSON" 0 \
 	bash -c '"$0" status --json | python3 -m json.tool >/dev/null' "$RGB"
 
@@ -746,8 +754,48 @@ check "README kurulum tablosu kurulan her dosyayı sayıyor" "" "$missing_readme
 # artık iki yerde de yazılı; yazılı kalsın diye burada.
 check_rc "uninstall korunan yapılandırmayı söylüyor" 0 \
 	grep -q '\.config/rgb' "$SRC/uninstall.sh"
+# Ters tırnaklar aranan desenin parçası (README'de kod biçimli yazılı), komut
+# ikamesi değil — tek tırnak bu yüzden.
+# shellcheck disable=SC2016
 check_rc "README korunan yapılandırmayı söylüyor" 0 \
 	grep -q '`~/.config/rgb`' "$SRC/README.md"
+
+# --- statik çözümleme --------------------------------------------------------
+
+section "Statik çözümleme"
+
+readonly SHELL_SRC=(bin/rgb install.sh uninstall.sh tests/run.sh)
+
+# 'readonly VAR=$(komut)' tek satırda: satırın çıkış kodu readonly'nin, yani her
+# zaman 0. install.sh bunu yapıyordu ve 'set -e' devreye girmiyordu — cd
+# başarısız olsa SRC='' kalıp kurulum kaynağı /bin/rgb sanılacaktı, yani yanlış
+# dosya kurulacaktı. Sessizce yanlış şey yapmak, gürültüyle ölmekten kötü.
+#
+# Bu vaka shellcheck'ten bağımsız: paket shellcheck'i olmayan makinede de
+# koşuyor ve o zaman regresyonu yakalayan tek şey bu.
+#
+# Desendeki '[^(]' şart: '=$(' aritmetik genişlemenin '=$((' başlangıcını da
+# yakalıyor ve bin/rgb'deki 'local raw=$((10#$1))' satırlarını hata sanıyordu.
+# Aritmetik genişlemede maskeleme sorunu yok, komut çalışmıyor.
+for f in "${SHELL_SRC[@]}"; do
+	check_rc "$f: readonly ile komut ikamesi aynı satırda değil" 1 \
+		grep -qE '^[[:space:]]*(readonly|declare|local)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*=\$\(([^(]|$)' \
+		"$SRC/$f"
+done
+
+# Aracın kendisi. CLAUDE.md'de "varsa" diye geçiyor, o yüzden yokluğu
+# başarısızlık değil — ama varken temiz olmalı. Bir zamanlar değildi: SC2155
+# (yukarıdaki gerçek hata), SC2179 (order_channels 'out'u dizi, json_escape
+# string tanımlıyordu) ve iki bilinçli desen bir arada duruyordu. Bilinçli
+# olanlar artık gerekçeli 'disable' yorumlarıyla susturuluyor, yani bu vaka
+# "hiç uyarı yok"u sınayabiliyor.
+if command -v shellcheck >/dev/null 2>&1; then
+	for f in "${SHELL_SRC[@]}"; do
+		check_rc "$f: shellcheck temiz" 0 shellcheck "$SRC/$f"
+	done
+else
+	printf '  \033[33m-\033[0m shellcheck kurulu değil, atlandı\n'
+fi
 
 # --- özet --------------------------------------------------------------------
 

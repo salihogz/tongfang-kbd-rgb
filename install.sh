@@ -18,7 +18,13 @@
 
 set -euo pipefail
 
-readonly SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Atama ile readonly ayrı: 'readonly SRC=$(cd ... )' biçiminde satırın çıkış kodu
+# readonly'nin (her zaman 0), cd'nin değil. set -e devreye girmiyordu, yani cd
+# başarısız olduğunda betik SRC='' ile devam edip kaynağı /bin/rgb sanıyordu —
+# yani yanlış dosyayı kurardı. Ayrıştırılmış hâlde cd'nin hatası görülüyor.
+SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) \
+	|| { echo "Kaynak dizin çözülemedi" >&2; exit 1; }
+readonly SRC
 readonly LED=/sys/class/leds/rgb:kbd_backlight
 
 (( EUID == 0 )) || { echo "Root gerekli:  sudo $0" >&2; exit 1; }

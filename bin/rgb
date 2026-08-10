@@ -146,9 +146,12 @@ resolve_lang() {
 	# "Sistem dili" seçeneğinin dosyada bir karşılığı olması gerekiyor; yoksa seçimi
 	# kaydetmek anahtarı silmek demek olurdu ve "kaydedilmedi" gibi görünürdü.
 	[[ -z $want || $want == auto ]] && want=$LOCALE_HINT
+	# Değerler tırnaklı: tırnaksız 'UI_LANG=tr' shellcheck'e 'tr' komutunun
+	# çıktısını atamak istediğin bir yazım hatası gibi görünüyor (SC2209).
+	# Burada dil kodu, komut değil.
 	case $want in
-		tr|tr_*|tr.*) UI_LANG=tr ;;
-		*)            UI_LANG=en ;;
+		tr|tr_*|tr.*) UI_LANG='tr' ;;
+		*)            UI_LANG='en' ;;
 	esac
 }
 
@@ -318,6 +321,8 @@ led_init() {
 	{ read -r LED_MAX <"$LED/max_brightness"; } 2>/dev/null \
 		|| die max_bri_unreadable "$LED/max_brightness"
 	# 0 veya boş okunursa pct_of sıfıra bölme yapar; burada yakala.
+	# SC2015: "ikisi birden doğru değilse öl" — istenen bu, die geri dönmüyor.
+	# shellcheck disable=SC2015
 	[[ $LED_MAX =~ ^[0-9]+$ ]] && (( LED_MAX > 0 )) \
 		|| die max_bri_invalid "$LED_MAX"
 
@@ -520,6 +525,13 @@ set_brightness() {
 		max)     raw=$LED_MAX ;;
 		min|off) raw=0 ;;
 		+*|-*)
+			# A && B || die burada bilerek: okunuşu "ikisi birden doğru değilse öl".
+			# SC2015 "A doğruyken de C çalışabilir" diye uyarıyor — istenen tam
+			# olarak o (desen tutup değer 100'ü aşarsa ölmeli) ve die geri
+			# dönmediği için devam eden bir dal yok.
+			# (Gerekçe satırları "# shellcheck" diye BAŞLAYAMAZ; öyle her yorum
+			#  direktif sanılıp SC1073 ile ayrıştırma hatası veriyor.)
+			# shellcheck disable=SC2015
 			[[ ${arg:1} =~ ^[0-9]{1,3}$ ]] && (( 10#${arg:1} <= 100 )) \
 				|| die relative_range "$arg"
 			# 10# burada da şart. Doğrulama "+08"i kabul ediyor ama aritmetik bağlamda
@@ -535,6 +547,10 @@ set_brightness() {
 			raw=$(( pct * LED_MAX / 100 ))
 			;;
 		*)
+			# Gerekçe yukarıdaki daldakiyle aynı. Direktif satırına açıklama
+			# eklenemiyor: SC1125 ile "geçersiz key=value" deyip direktifin
+			# geri kalanını yok sayıyor, yani susturma sessizce etkisiz kalırdı.
+			# shellcheck disable=SC2015
 			[[ $arg =~ ^[0-9]{1,3}$ ]] && (( 10#$arg <= 100 )) \
 				|| die brightness_range "$arg"
 			raw=$(( 10#$arg * LED_MAX / 100 ))
@@ -680,8 +696,13 @@ cmd_status() {
 # Kontrol karakterleri şart değil gibi görünüyordu ama $LED, RGB_LED ile dışarıdan
 # geliyor: içinde newline olan bir yol JSON'u geçersiz kılıp arayüzü anlamsız bir
 # ayrıştırma hatasıyla hata sayfasına düşürüyordu.
+# Biriktirme değişkeni 'out' değil 'esc': order_channels 'out'u dizi olarak
+# tanımlıyor. Bash'te ikisi de local, çakışma yok — ama shellcheck'in tip
+# analizi fonksiyon kapsamına bakmıyor ve buradaki her 'out+=' satırına
+# "diziye string ekliyorsun" (SC2179) diyordu. Aynı dosyada aynı ada iki tip
+# vermek insanı da yanıltır; ad ayrımı ikisini birden çözüyor.
 json_escape() {
-	local s=$1 out='' i c
+	local s=$1 esc='' i c
 	s=${s//\\/\\\\}
 	s=${s//\"/\\\"}
 	# Normal durumda kontrol karakteri yok; karakter karakter dolaşmadan çık.
@@ -692,14 +713,14 @@ json_escape() {
 	for (( i = 0; i < ${#s}; i++ )); do
 		c=${s:i:1}
 		case $c in
-			$'\n') out+='\n' ;;
-			$'\r') out+='\r' ;;
-			$'\t') out+='\t' ;;
-			[$'\x01'-$'\x1f']) printf -v c '\\u%04x' "'$c"; out+=$c ;;
-			*)     out+=$c ;;
+			$'\n') esc+='\n' ;;
+			$'\r') esc+='\r' ;;
+			$'\t') esc+='\t' ;;
+			[$'\x01'-$'\x1f']) printf -v c '\\u%04x' "'$c"; esc+=$c ;;
+			*)     esc+=$c ;;
 		esac
 	done
-	JSON_STR=$out
+	JSON_STR=$esc
 }
 
 # Arayüz için makine okunur durum. İnsan 'status' çıktısını arayüzde regex'le
