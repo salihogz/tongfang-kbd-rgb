@@ -154,6 +154,39 @@ Bu tek başına yeterli değil: ünite `multi-user.target` ile de etkin, yani LE
 yokken de çalışabiliyor. İkinci katman `rgb restore --wait` — LED düğümünü 20 × 0.5 sn
 bekliyor. Birinci katman doğru anı yakalar, ikincisi yanlış anda çalışırsa kurtarır.
 
+### `/var/lib/rgb` tehdit modeli
+
+Dizin `video` grubuna yazılabilir (§5), yani "grup üyesi bir başkası" bir saldırgan
+adayı. Somut endişe şu: `>` sembolik linki **takip eder** ve sarkan linkte hedefi
+oluşturur, dolayısıyla oraya link koyan biri `sudo rgb ...` çağrısına root olarak
+keyfi bir dosyayı yazdırabilirdi.
+
+Üç ayrı savunma var ve üçü de `tests/run.sh`'ta:
+
+1. **Yazma yolları link kontrol eder** — `save_state` ve `cmd_save`. Önceden
+   yerleştirilmiş link (asıl ulaşılabilir saldırı) yakalanır, hedefe dokunulmaz.
+2. **Okuma yolları da eder** — `cmd_load`, `cmd_list`, `status --json` ve root
+   olarak koşan `restore`, `[[ -f $f && ! -L $f ]]` istiyor. Sonuncusu ayrıca
+   FIFO'da asılmamak için: bir boru dosyası root servisini boot'ta bekletirdi.
+3. **Sticky bit** — dizin `drwxrwsr-t`. Yazılabilir olsa da `unlink`/`rename`
+   yalnızca dosyanın sahibine, dizinin sahibine ve root'a açık. Yani var olan bir
+   `color` dosyası, sahibi olmayan bir grup üyesi tarafından linkle
+   **değiştirilemez**.
+
+Geriye kalan artık risk dürüstçe şu: kontrol ile yazma iki ayrı adım (TOCTOU) ve
+aradaki mikrosaniyelik pencerede dosya değiştirilebilir. Sömürmek için saldırganın
+aynı anda (a) `video` grubunda olması, (b) hedef dosyanın sahibi olması — yoksa
+sticky bit `unlink`'i reddeder — ve (c) yarışı kazanması gerekir. (b) sağlanıyorsa
+saldırgan dosyayı zaten doğrudan yazabiliyor, yani pencere yeni bir yetki vermiyor.
+
+Bash'te bunu tam kapatmanın yolu `O_NOFOLLOW` ile atomik açmak, ki bash'te yok.
+İki alternatif de bilerek reddedildi:
+
+| Alternatif | Neden hayır |
+|---|---|
+| Geçici dosyaya yazıp `mv` ile üzerine al | `rename` linki takip etmediği için TOCTOU'yu kapatır, **ama** sticky dizinde başkasının dosyasının üzerine `rename` yapılamaz. Bugün grup yazma hakkıyla renk kaydedebilen ikinci bir `video` üyesi bunu yapamaz olurdu — gerçek bir gerileme, teorik bir kazanç için |
+| `python3` ile `os.open(..., O_NOFOLLOW)` | CLI bilerek saf bash: `rgb-restore` boot'ta sertleştirilmiş bir ünitede koşuyor ve oraya bir Python bağımlılığı sokmak, kapattığından fazlasını açar |
+
 ## 6. Denenmiş ve elenmiş yollar
 
 | Yöntem | Sonuç |
@@ -206,6 +239,19 @@ atılır). Bu adımlar `RGB_NO_SAVE=1` ile çalışır ve `/var/lib/rgb/color`'a
 İki sebep: her piksel hareketinde disk yazımı gereksiz, ve yarıda bırakılan bir
 sürükleme boot'ta geri yüklenecek renk olmamalı. Fare bırakıldığında komut bir kez
 daha, bu kez değişkensiz çalışır — kayıt orada olur.
+
+`RGB_NO_SAVE` bir iç protokol değil: `rgb --help` içinde iki dilde belgeli, kamuya
+açık bir değişken. Yalnızca `1` değeri açık sayılır; başka her değer kapalıdır.
+Arayüz tarafındaki sözleşme üç durumlu ve her ikisi de bilerek yazıldı:
+
+| Yol | Ne yapıyor | Neden |
+|---|---|---|
+| eşzamanlı çağrı (`Cli._env`) | miras alınan `RGB_NO_SAVE`'i **düşürür** | `RGB_NO_SAVE=1 rgb-gui` ile hata ayıklayan biri, farkında olmadan hiçbir rengin kaydedilmediği bir arayüz çalıştırıyordu |
+| eşzamansız çağrı (`Cli.spawn`) | değeri **her iki dalda da** açıkça kurar (`"1"`/`"0"`) | tek yanlı `if no_save:` yazıldığında, arayüzün kendisi `RGB_NO_SAVE=1` ile başlatılmışsa kalıcı kayıt yolu da sessizce önizlemeye dönüşüyordu |
+
+Yani kural şu: **arayüz hiçbir zaman miras alınan değere güvenmez, her çağrıda
+kendi kararını yazar.** Dil geçirmedeki gerekçenin (§8) aynısı — ayrışabilecek
+iki kaynak varsa, arayüz olanı kazandırır.
 
 ### Ton çubuğu neden HSV "value" değil
 

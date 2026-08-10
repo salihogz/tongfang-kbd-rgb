@@ -57,9 +57,30 @@ done
 [[ -e $LED/multi_intensity ]] || { echo "HATA: $LED yok. tuxedo_keyboard LED oluşturmamış." >&2; exit 1; }
 say "LED hazır: $LED  (kanallar: $(<"$LED/multi_index"))"
 
+# Dosyayı EZMEZ, satır ekler. Ad bize aitmiş gibi duruyor ama /etc/modules-load.d
+# altındaki her dosya kullanıcınındır: içinde başka modüller varsa 'printf > dosya'
+# onları sessizce siliyordu ve geri getirilemiyordu — uninstall.sh bu dosyaya
+# bilerek hiç dokunmuyor (clevo_wmi RGB'nin varlık şartı, aracın değil), yani
+# kaldırma da kaybı telafi etmiyordu. Kurulum idempotent olmak zorunda; üst üste
+# çalıştırıldığında satırı çoğaltmaması da bu yüzden.
+#
+# Yolu parametre alıyor ki tests/run.sh fonksiyonu çıkarıp sahte dosyalarla
+# koşabilsin — install.sh'ın kendisi root istediği için pakette çalıştırılamıyor.
+ensure_modules_load() {
+	local f=$1
+	if [[ -e $f ]] && grep -qxE '[[:space:]]*clevo_wmi[[:space:]]*' "$f"; then
+		say "$f zaten clevo_wmi içeriyor, dokunulmadı"
+	elif [[ -e $f ]]; then
+		printf 'clevo_wmi\n' >>"$f"
+		say "$f içine clevo_wmi eklendi (var olan satırlar korundu)"
+	else
+		printf 'clevo_wmi\n' >"$f"
+		say "$f oluşturuldu"
+	fi
+}
+
 echo "==> clevo_wmi kalıcı yükleme"
-printf 'clevo_wmi\n' >/etc/modules-load.d/clevo_wmi.conf
-say "/etc/modules-load.d/clevo_wmi.conf"
+ensure_modules_load /etc/modules-load.d/clevo_wmi.conf
 
 echo "==> CLI"
 install -Dm755 "$SRC/bin/rgb" /usr/local/bin/rgb

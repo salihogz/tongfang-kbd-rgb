@@ -778,6 +778,46 @@ check_rc "uninstall korunan yapılandırmayı söylüyor" 0 \
 check_rc "README korunan yapılandırmayı söylüyor" 0 \
 	grep -q '`~/.config/rgb`' "$SRC/README.md"
 
+# install.sh root istiyor, yani paket onu çalıştıramıyor. Ama /etc/modules-load.d
+# davranışını kaynak taramasıyla sınamak zayıf kalırdı (aynı hatayı bir kez yaptık:
+# "başlık dosyayı sayıyor" testi tüm dosyayı grepleyip kendi kendini doğruluyordu).
+# Onun yerine fonksiyonu dosyadan çıkarıp sahte yollarla gerçekten koşuyoruz.
+#
+# Sınanan hata gerçek: 'printf > dosya' biçimi, kullanıcının o dosyadaki başka
+# modül satırlarını sessizce siliyordu — ve uninstall.sh bu dosyaya bilerek hiç
+# dokunmadığı için kaldırma da kaybı telafi etmiyordu.
+mod_fn=$(sed -n '/^ensure_modules_load() {/,/^}/p' "$SRC/install.sh")
+check "ensure_modules_load install.sh'tan çıkarıldı" "geldi" \
+	"$([[ -n $mod_fn ]] && echo geldi)"
+
+MODT="$TMP/modconf"; mkdir -p "$MODT"
+# 'say' install.sh'ın yardımcısı; burada çıktıyı yutan bir taklidi yeter. Yalnızca
+# eval'lenen fonksiyonun içinden çağrıldığı için statik olarak "hiç çağrılmıyor"
+# görünüyor (SC2329) — susturma bu yüzden, taklit gerçekten kullanılıyor.
+# shellcheck disable=SC2329
+run_mod() { ( say() { :; }; eval "$mod_fn"; ensure_modules_load "$1" ); }
+
+run_mod "$MODT/yok.conf"
+check "dosya yokken oluşturuluyor" "clevo_wmi" "$(cat "$MODT/yok.conf")"
+
+printf 'some_other_module\nbir_baska\n' >"$MODT/dolu.conf"
+run_mod "$MODT/dolu.conf"
+check "var olan modül satırları korunuyor" "some_other_module bir_baska clevo_wmi" \
+	"$(tr '\n' ' ' <"$MODT/dolu.conf" | sed 's/ $//')"
+
+# İkinci kez çalıştırmak satırı çoğaltmamalı: kurulum idempotent.
+run_mod "$MODT/dolu.conf"
+check "tekrar kurulumda satır çoğalmıyor" "1" \
+	"$(grep -cxE '[[:space:]]*clevo_wmi[[:space:]]*' "$MODT/dolu.conf")"
+check "tekrar kurulumda diğer satırlar hâlâ yerinde" "some_other_module bir_baska clevo_wmi" \
+	"$(tr '\n' ' ' <"$MODT/dolu.conf" | sed 's/ $//')"
+
+# Yorumlanmış satır "zaten var" sayılmamalı, yoksa modül hiç yüklenmez.
+printf '#clevo_wmi\n' >"$MODT/yorum.conf"
+run_mod "$MODT/yorum.conf"
+check "yorumlanmış satır 'var' sayılmıyor" "1" \
+	"$(grep -cxE '[[:space:]]*clevo_wmi[[:space:]]*' "$MODT/yorum.conf")"
+
 # --- statik çözümleme --------------------------------------------------------
 
 section "Statik çözümleme"

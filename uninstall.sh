@@ -59,4 +59,11 @@ fi
 # oysa dosya kullanıcının evinde ve mesajın okuru o.
 # shellcheck disable=SC2088
 echo "~/.config/rgb korundu (dil ve tema tercihi — kullanıcıya ait, elle silinir)"
-echo "Kaldırıldı. clevo_wmi otomatik yüklemesi dokunulmadan bırakıldı."
+# Yolu açıkça yazıyoruz. "dokunulmadan bırakıldı" demek karar doğru olsa bile
+# kullanıcıyı dosyayı aramaya bırakıyordu; silmek isteyen bilsin diye adı burada.
+# Silmiyoruz çünkü clevo_wmi RGB'nin varlık şartı, aracın değil: kaldırdıktan
+# sonra da klavye aydınlatması çalışsın istiyoruz. install.sh da bu yüzden dosyayı
+# ezmiyor, yalnızca eksikse satır ekliyor.
+echo "/etc/modules-load.d/clevo_wmi.conf korundu (clevo_wmi RGB'nin varlık şartı;"
+echo "  silmek istersen elle sil — sonrasında klavye aydınlatması kaybolabilir)"
+echo "Kaldırıldı."
