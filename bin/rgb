@@ -60,12 +60,18 @@ readonly COLUMNS_PER_ROW=5
 # Kullanıcı tercihleri (dil, arayüz teması) burada. /var/lib/rgb DEĞİL: orası
 # makine durumu ve root'a ait, burası kullanıcıya ait. rgb-gui aynı dosyayı okuyup
 # yazıyor, böylece terminalde ve arayüzde tek bir dil seçimi geçerli oluyor.
-# HOME systemd altında tanımsız olabilir; ${HOME:-} olmadan 'set -u' burada ölürdü.
-# Bunun görünen sonucu şu: rgb-restore/rgb-resume 'ProtectHome=yes' ile koşuyor,
-# yani bu dosyaya hiç erişemiyorlar ve journal'a düşen boot/uyanma mesajları
-# kullanıcı 'lang=tr' yazmış olsa bile hep İngilizce. Bilerek böyle — dil bir
-# kullanıcı tercihi, root servisinin okuması gereken bir makine ayarı değil ve
-# ProtectHome'u gevşetmek bir çeviri için ödenecek bedel değil.
+# HOME systemd altında tanımsız olabilir; ${HOME:-} olmadan 'set -u' burada
+# ölürdü — ve öldüğü yer boot olurdu, yani renk geri yüklenmez, kullanıcı yalnızca
+# klavyenin beyaz açıldığını görür.
+#
+# rgb-restore/rgb-resume 'ProtectHome=yes' ile koşuyor, yani bu dosyaya hiç
+# erişemiyorlar. Buradaki yorum bir zamanlar bundan "journal mesajları hep
+# İngilizce" sonucunu çıkarıyordu; yanlıştı. Zincirin dördüncü adımı sistem
+# locale'i ve systemd /etc/locale.conf'taki LANG'ı sistem servislerine geçiriyor,
+# dolayısıyla journal sistem dilinde basıyor. Boot günlüğü "renk geri yüklendi"
+# derken yorum "hep İngilizce" diyordu. Doğru ifade: root servisleri KULLANICI
+# tercihini görmez, sistem dilini görür. Bilerek böyle — dil bir kullanıcı
+# tercihi ve ProtectHome'u bir çeviri için gevşetmeye değmez.
 readonly CONFIG_DIR=${RGB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/rgb}
 readonly CONFIG_FILE="$CONFIG_DIR/config"
 

@@ -430,6 +430,24 @@ printf 'lang=auto\n' >"$TMP/config/config"
 check "lang=auto sistemi izler" "1" \
 	"$(lang_run - tr_TR.UTF-8 status | grep -c '^parlaklık')"
 
+# systemd ortamı: rgb-restore/rgb-resume 'ProtectHome=yes' ile koşuyor ve HOME
+# tanımsız olabiliyor. İki ayrı şey sınanıyor, ikisi de boot'ta sessizce bozulur:
+#
+# 1. Komut hiç ölmemeli. CONFIG_DIR'deki '${HOME:-}' kalkarsa 'set -u' burada
+#    betiği öldürür ve boot'ta renk geri yüklenmez — kullanıcının göreceği tek
+#    şey klavyenin beyaz açılması, sebebi yalnızca journal'da.
+# 2. Yapılandırma okunamıyor diye dil İngilizce'ye DÜŞMEZ; zincirin dördüncü
+#    adımı sistem locale'i ve systemd /etc/locale.conf'taki LANG'ı sistem
+#    servislerine geçiriyor. Bir zamanlar bin/rgb'de bunun tersini iddia eden
+#    bir yorum vardı ("journal hep İngilizce"); boot günlüğü Türkçe basıyordu.
+no_home_run() { env -u RGB_LANG -u LC_ALL -u LC_MESSAGES -u HOME \
+	-u XDG_CONFIG_HOME -u RGB_CONFIG_DIR LANG="$1" "$RGB" status; }
+check_rc "HOME tanımsızken komut ölmüyor" 0 no_home_run tr_TR.UTF-8
+check "HOME tanımsızken sistem locale'i geçerli (tr)" "1" \
+	"$(no_home_run tr_TR.UTF-8 | grep -c '^parlaklık')"
+check "HOME tanımsızken sistem locale'i geçerli (en)" "1" \
+	"$(no_home_run en_US.UTF-8 | grep -c '^brightness')"
+
 # Tanınmayan değerde susup İngilizce'ye düşüyoruz. Hata verip çıkmak 'rgb restore'u
 # boot'ta bozuk bir LANG yüzünden öldürebilirdi — dil bir tercih, işlev ona bağlı değil.
 printf 'lang=klingon\n' >"$TMP/config/config"

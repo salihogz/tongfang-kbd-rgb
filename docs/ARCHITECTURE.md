@@ -338,6 +338,30 @@ başka yerdedir ve iki taraf yine aynı yere bakar. `RGB_CONFIG_DIR` bir test
 kancası — `RGB_LED` ve `RGB_STATE_DIR` gibi, `tests/run.sh` sahte ağacı bununla
 kuruyor ve bu yüzden kullanıcıya giden yardım metninde belgelenmiyor.
 
+### Üçüncü bir okuyucu var: root servisleri
+
+`rgb-restore` ve `rgb-resume` `ProtectHome=yes` ile koşuyor, yani yukarıdaki
+dosyaya **hiç erişemiyorlar**. Buradan "journal mesajları hep İngilizce" sonucu
+çıkarılmıştı ve bir süre `bin/rgb`'de yorum olarak yazılı durdu. Yanlıştı: zincir
+dört adımlı ve dosya düştüğünde bir sonraki adım devrede kalıyor —
+
+```
+RGB_LANG  >  yapılandırma  >  sistem locale  >  en
+             ^ ProtectHome    ^ systemd bunu /etc/locale.conf'tan
+               burayı keser     sistem servislerine geçiriyor
+```
+
+`LANG=tr_TR.UTF-8` olan bir makinede boot günlüğü Türkçe basıyor. Doğru ifade
+şu: **root servisleri kullanıcı tercihini görmez, sistem dilini görür.** Karar
+yine de bilinçli — dil bir kullanıcı tercihi ve `ProtectHome`'u bir çeviri için
+gevşetmeye değmez.
+
+Aynı ortamın ikinci sonucu: `HOME` systemd altında tanımsız olabiliyor. Yol
+çözümündeki `${HOME:-}` bu yüzden var; kalkarsa `set -u` betiği tam da boot'ta
+öldürür ve kullanıcının göreceği tek şey klavyenin beyaz açılması olur, sebebi
+yalnızca journal'da kalır. `tests/run.sh` `HOME` tanımsızken hem komutun
+yaşadığını hem de dilin sistem locale'ini izlediğini sınıyor.
+
 Ayarın `/var/lib/rgb` altında **olmamasının** sebebi: orası makine durumu ve root'a
 ait, bu ise kullanıcı tercihi. Aynı ayrım kaldırmada da geçerli:
 `uninstall.sh --purge` `/var/lib/rgb`'yi siler, yapılandırmaya dokunmaz. GSettings daha "GNOME'ca" olurdu ama şema derleyip
