@@ -311,6 +311,13 @@ check_rc "renkte fazladan argüman reddedilir"     1 "$RGB" 255 0 0 50
 check_rc "brightness'ta fazladan argüman reddedilir" 1 "$RGB" brightness 50 9
 check_rc "save'de fazladan argüman reddedilir"    1 "$RGB" save p fazla
 check_rc "on'da fazladan argüman reddedilir"      1 "$RGB" on fazla
+# 'her dalda' bir süre yalnızca check_argc'nin yorumunda geçerliydi: help ve
+# --version denetimin dışında kalmıştı. 'rgb help save' komut başına yardım varmış
+# gibi genel yardımı basıp rc=0 dönüyordu.
+check_rc "help'te fazladan argüman reddedilir"    1 "$RGB" help save
+check_rc "--version'da fazladan argüman reddedilir" 1 "$RGB" --version fazla
+check_rc "help argümansız yine çalışır"           0 "$RGB" help
+check_rc "--version argümansız yine çalışır"      0 "$RGB" --version
 
 # Baştan sıfırlı değerler sekizlik sanılıyordu: 'rgb status --json' GEÇERSİZ JSON
 # üretiyordu ("rgb":[08,09,010]) ve arayüz hata sayfasına düşüyordu.
@@ -319,6 +326,16 @@ printf '08 09 10 100\n' >"$TMP/state/profiles/sifirli"
 "$RGB" load sifirli >/dev/null 2>&1
 check "baştan sıfırlı profil normalize edilir" "8 9 10" \
 	"$(tr -d '\n' <"$TMP/led/multi_intensity")"
+# 'rgb list' aynı profili ham gösteriyordu: load '8 9 10' uygularken liste
+# '08 09 10' diyordu, yani aynı profilin üç ayrı yüzü vardı (list / load / --json).
+check "list baştaki sıfırları düşürür" "sifirli 8 9 10 100" \
+	"$("$RGB" list | awk '/^  sifirli/ {$1=$1; print}')"
+# Sayı olmayan alan olduğu gibi kalmalı: bozuk profil listede gizlenmiyor, o karar
+# bilinçli (ARCHITECTURE.md §7). Normalizasyon onu yutmamalı.
+printf 'kirikdeger\n' >"$TMP/state/profiles/bozukliste"
+check "list sayı olmayan alanı olduğu gibi basar" "bozukliste kirikdeger" \
+	"$("$RGB" list | awk '/^  bozukliste/ {$1=$1; print}')"
+rm -f "$TMP/state/profiles/bozukliste"
 check "baştan sıfırlı değerde JSON geçerli" "ok" \
 	"$("$RGB" status --json | python3 -c 'import json,sys; json.load(sys.stdin); print("ok")' 2>/dev/null)"
 
@@ -522,6 +539,55 @@ g.set_language("tr"); print(a, "|", g._("pct", 70))')"
 	check "tanınmayan tema -> system" "system" "$(gui_py 'print(g.current_theme())')"
 	rm -f "$TMP/config/config"
 
+	# Temanın dosyadan okunması yetmiyordu: dil yalnızca main()'de bir kez
+	# kuruluyordu. Dosyayı elle 'lang=tr' yapıp menüden simgeye tekrar tıklayan
+	# kullanıcıda tema değişip dil değişmiyordu — CLI Türkçe, pencere İngilizce.
+	check "do_activate dili de dosyadan okur" "var" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.Application.do_activate)
+print("var" if "resolve_language" in src else "yok")')"
+
+	# Ok tuşuyla gelen renk KEY_COMMIT_MS boyunca bekliyor. Pencere o arada
+	# kapanırsa (kullanıcı X'e bastı ya da dil değişimi _rebuild ile close()
+	# çağırdı) bekleyen kayıt düşüyordu: LED'de yeni renk, durum dosyasında eski
+	# renk, bir sonraki boot'ta 'rgb restore' eskisini geri getiriyordu. _on_close
+	# artık kaydı ATMADAN ÖNCE bir kez çalıştırıyor — sıra da önemli, _closed
+	# bayrağı kalkarsa kayıt bilerek atlanıyor.
+	check "kapanış bekleyen klavye kaydını yazar" "sıra doğru" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.Window._on_close)
+run_at = src.find("self.cli.run")
+closed_at = src.find("self._closed = True")
+print("sıra doğru" if 0 <= run_at < closed_at else
+      "run=%d closed=%d" % (run_at, closed_at))')"
+
+	# RGB_NO_SAVE=1 rgb-gui (hata ayıklarken tipik) ile açıldığında değişken her alt
+	# sürece miras kalıyordu: hiçbir renk hiçbir zaman kalıcı olmuyor ve arayüz
+	# bunu hiç belli etmiyordu. Senkron yol onu düşürmeli.
+	check "arayüz miras alınan RGB_NO_SAVE'i düşürür" "yok" \
+		"$(RGB_NO_SAVE=1 gui_py 'print(g.Cli._env(None).get("RGB_NO_SAVE", "yok"))')"
+	# Asenkron yolun aynı ikizi: 'if no_save' tek dallıyken kalıcı çağrılar da
+	# miras yoluyla kaydı atlıyordu. İki dal da açıkça kurulmalı.
+	check "spawn RGB_NO_SAVE'i iki dalda da kurar" "1" \
+		"$(grep -cF '"1" if no_save else "0"' "$SRC/gui/rgb-gui")"
+
+	# _open_preferences bir süre koşulsuzdu ve doğru çalışıyor görünüyordu, çünkü
+	# _rebuild'in tek çağıranı tercihler diyaloğuydu. do_activate da buraya girince
+	# hiç açılmamış bir tercihler penceresi kendiliğinden açılıyordu.
+	check "yeniden kurma tercihleri yalnız açıksa geri açar" "koşullu" \
+		"$(gui_py 'import inspect, re
+src = inspect.getsource(g.Window._rebuild)
+m = re.search(r"^(\s*)new\._open_preferences\(\)", src, re.M)
+print("koşullu" if m and len(m.group(1)) > 8 else "koşulsuz")')"
+
+	# Çark iki eksenli ama AT-SPI'nın iki eksenli değer rolü yok: VALUE_NOW yalnız
+	# tonu izliyor, doygunluğu taşıyan şey VALUE_TEXT. Yani wheel_value'dan bir
+	# ekseni düşürmek görünürde zararsız bir sadeleştirme ama doygunluğu ekran
+	# okuyucudan tamamen koparır — geri kalan hiçbir test bunu görmez.
+	check "çark seslendirmesi iki ekseni de taşır" "2 eksen" \
+		"$(gui_py 'g.set_language("en"); t = g._("wheel_value", 210, 80)
+print("2 eksen" if "210" in t and "80" in t else t)')"
+
 	# Yapılandırma yolu iki tarafta AYNI olmalı. Ayrışırsa arayüzdeki dil seçimi
 	# kaydedilir ama komut onu hiç görmez — kullanıcı için "ayar tutmuyor" demek.
 	check "config yolu CLI ile aynı" "eşit" \
@@ -614,6 +680,74 @@ check "kontrol karakterli LED yolu geçerli JSON verir" "ok" \
 reset_led
 check "JSON sürüm alanı taşır" "1.2.0" \
 	"$("$RGB" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+
+# --- paketleme ---------------------------------------------------------------
+
+section "Paketleme"
+
+# install.sh'ın gerçekten kurduğu dosyaların listesi. Başlıktaki yorum ve README
+# tablosu elle tutuluyor, kod ise 'install -D' ile yazıyor — tek doğruluk kaynağı
+# kod, o yüzden liste oradan çıkarılıyor. Süreklilik satırları (\ ile bölünmüş
+# install çağrıları) önce birleştiriliyor, yoksa hedef yol ayrı satırda kalıp
+# taramadan kaçıyor.
+mapfile -t INSTALLED < <(
+	sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ta}' "$SRC/install.sh" \
+		| grep -oE 'install -Dm[0-7]+ .*' | awk '{print $NF}' | sort -u
+)
+check_rc "kurulan dosya listesi boş dönmedi" 0 test "${#INSTALLED[@]}" -gt 0
+
+# Kurulup kaldırılmayan dosya sessiz bir sızıntı: 'kaldırdım' diyen kullanıcının
+# diskinde kalıyor ve bir dahaki kuruluma eski sürüm olarak karışıyor. Bu dalda
+# eklenen bir dosya yoktu, ama listelerin ikisi de elle tutulduğu için bir sonraki
+# eklemede kayma buradan görünsün. Ön ek eşleşmesi kasıtlı: uninstall
+# '/usr/local/share/doc/rgb' dizinini komple siliyor, altındaki README.md'yi ayrıca
+# saymıyor.
+missing_rm=""
+for p in "${INSTALLED[@]}"; do
+	found=""
+	while IFS= read -r r; do
+		[[ $p == "$r" || $p == "$r"/* ]] && { found=1; break; }
+	done < <(grep -oE '/(usr|etc|var)/[A-Za-z0-9._/-]+' "$SRC/uninstall.sh" | sort -u)
+	[[ -n $found ]] || missing_rm+="$p "
+done
+check "kurulan her dosyayı uninstall.sh siliyor" "" "$missing_rm"
+
+# install.sh'ın başlığı 'kurduğu şeyler' diye bir liste sayıyor ve
+# /usr/local/share/doc/rgb/README.md orada bir süre eksik kaldı — systemd
+# ünitelerinin Documentation= hedefi olmasına rağmen. Yorum yalan söylüyorsa
+# okuyanı yanlış yere gönderir.
+# Yalnızca yorum satırlarına bak. İlk hâli tüm dosyayı tarıyordu ve bu testi
+# vakum yapıyordu: yolu kuran 'install -D' satırının kendisi zaten yolu içerdiği
+# için başlıktan silinen satır hiç fark edilmiyordu (mutasyonla ölçüldü).
+mapfile -t HDR < <(grep -E '^#' "$SRC/install.sh")
+missing_hdr=""
+for p in "${INSTALLED[@]}"; do
+	printf '%s\n' "${HDR[@]}" | grep -qF "$p" && continue
+	# Başlık rgb-{restore,resume}.service diye kısaltıyor; iki yolu da bu tek
+	# satır karşılıyor, düz metin araması onu göremez.
+	base=${p##*/}; stem=${base%%.*}; ext=${base#*.}
+	printf '%s\n' "${HDR[@]}" \
+		| grep -qE "\{[^}]*${stem#rgb-}[^}]*\}\.${ext}" && continue
+	missing_hdr+="$p "
+done
+check "install.sh başlığı kurduğu her dosyayı sayıyor" "" "$missing_hdr"
+
+# README'nin kurulum tablosu kullanıcının 'bu araç makineme ne bıraktı' sorusunun
+# tek cevabı. Koddan sapması, kaldırmayı elle yapmak isteyene eksik liste vermek.
+missing_readme=""
+for p in "${INSTALLED[@]}"; do
+	grep -qF "$p" "$SRC/README.md" || missing_readme+="$p "
+done
+check "README kurulum tablosu kurulan her dosyayı sayıyor" "" "$missing_readme"
+
+# ~/.config/rgb --purge ile bile silinmiyor (kullanıcı tercihi, makine durumu
+# değil). Bu karar doğru ama sessizdi: --purge'ü 'her şeyi temizle' sanan kullanıcı
+# yeniden kurunca arayüzün eski dilde açılmasının sebebini kodda arıyordu. Karar
+# artık iki yerde de yazılı; yazılı kalsın diye burada.
+check_rc "uninstall korunan yapılandırmayı söylüyor" 0 \
+	grep -q '\.config/rgb' "$SRC/uninstall.sh"
+check_rc "README korunan yapılandırmayı söylüyor" 0 \
+	grep -q '`~/.config/rgb`' "$SRC/README.md"
 
 # --- özet --------------------------------------------------------------------
 

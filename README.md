@@ -103,7 +103,7 @@ Kurulum şunları yapar:
 |---|---|
 | `/usr/local/bin/rgb` | CLI |
 | `/usr/local/bin/rgb-gui` | GTK4 arayüzü |
-| `/usr/share/applications/dev.salih.RgbKbd.desktop` | uygulama menüsünde "Klavye RGB" |
+| `/usr/share/applications/dev.salih.RgbKbd.desktop` | uygulama menüsünde "Klavye RGB" / "Keyboard RGB" |
 | `/etc/udev/rules.d/99-z-rgb-kbd-backlight.rules` | sudo'suz erişim + boot tetikleyici |
 | `/etc/systemd/system/rgb-restore.service` | boot'ta rengi geri yükler |
 | `/etc/systemd/system/rgb-resume.service` | uykudan uyanınca rengi geri yükler |
@@ -112,6 +112,8 @@ Kurulum şunları yapar:
 | `/etc/modules-load.d/clevo_wmi.conf` | `clevo_wmi` her boot'ta yüklensin |
 
 Kaldırmak için `sudo ./uninstall.sh` (profilleri de silmek için `--purge`).
+`--purge` bile `~/.config/rgb`'ye dokunmaz: dil ve tema senin tercihin, makinenin
+durumu değil. Onu istiyorsan elle sil — yoksa yeniden kurunca arayüz eski dilde açılır.
 
 ## Kullanım
 
@@ -163,7 +165,8 @@ rgb delete gaming
 
 ```bash
 rgb                     # rgb status ile aynı
-rgb status --json       # makine okunur: renk, parlaklık, kanal sırası, profiller
+rgb status --json       # makine okunur: renk, parlaklık, kanal sırası, profiller,
+                        #                sürüm, etkin dil
 rgb help                # tüm komutlar
 rgb --version           # -V de olur
 rgb restore             # /var/lib/rgb/color'daki rengi tekrar uygula
@@ -187,7 +190,8 @@ her zaman İngilizce, arayüz onu ayrıştırıyor.
 
 ## Arayüz
 
-Uygulama menüsünde **Klavye RGB**, terminalden `rgb-gui`.
+Uygulama menüsünde **Klavye RGB** (İngilizce oturumda **Keyboard RGB**),
+terminalden `rgb-gui`.
 
 ```
 ┌─ Klavye RGB ───────────── ⟳ ☰ ┐

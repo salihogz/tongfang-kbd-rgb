@@ -4,6 +4,11 @@
 #   --purge  kayıtlı renk ve profilleri de siler (/var/lib/rgb)
 #
 # clevo_wmi.conf'a dokunmuyoruz: o RGB'nin varlık şartı, aracın değil.
+#
+# ~/.config/rgb/config'e de dokunmuyoruz, --purge ile bile: orası kullanıcı tercihi
+# (dil + tema), makine durumu değil — /var/lib/rgb ile arasındaki fark tam olarak bu.
+# Ama bunu söylemek gerekiyor: --purge'ü "her şeyi temizle" sanan kullanıcı kaldırıp
+# yeniden kurunca arayüzün eski dilde açılmasının sebebini kodda arar.
 
 set -euo pipefail
 
@@ -49,4 +54,5 @@ else
 	echo "/var/lib/rgb korundu (silmek için: --purge)"
 fi
 
+echo "~/.config/rgb korundu (dil ve tema tercihi — kullanıcıya ait, elle silinir)"
 echo "Kaldırıldı. clevo_wmi otomatik yüklemesi dokunulmadan bırakıldı."

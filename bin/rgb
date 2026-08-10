@@ -61,6 +61,11 @@ readonly COLUMNS_PER_ROW=5
 # makine durumu ve root'a ait, burası kullanıcıya ait. rgb-gui aynı dosyayı okuyup
 # yazıyor, böylece terminalde ve arayüzde tek bir dil seçimi geçerli oluyor.
 # HOME systemd altında tanımsız olabilir; ${HOME:-} olmadan 'set -u' burada ölürdü.
+# Bunun görünen sonucu şu: rgb-restore/rgb-resume 'ProtectHome=yes' ile koşuyor,
+# yani bu dosyaya hiç erişemiyorlar ve journal'a düşen boot/uyanma mesajları
+# kullanıcı 'lang=tr' yazmış olsa bile hep İngilizce. Bilerek böyle — dil bir
+# kullanıcı tercihi, root servisinin okuması gereken bir makine ayarı değil ve
+# ProtectHome'u gevşetmek bir çeviri için ödenecek bedel değil.
 readonly CONFIG_DIR=${RGB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/rgb}
 readonly CONFIG_FILE="$CONFIG_DIR/config"
 
@@ -781,7 +786,7 @@ cmd_status_json() {
 }
 
 cmd_list() {
-	local names=() vals=() n i=0 f
+	local names=() vals=() n i=0 f k
 	mapfile -t names < <(printf '%s\n' "${!COLORS[@]}" | sort)
 
 	say list_colors_header
@@ -803,6 +808,14 @@ cmd_list() {
 			valid_profile_name "${f##*/}" || continue
 			# 'head' yerine read: profil başına bir fork ediyordu.
 			vals=(); { read -r -a vals <"$f"; } 2>/dev/null || true
+			# Baştaki sıfırları burada da düşür. Aynı gerekçe cmd_restore'da yazılı:
+			# '08 09 10' profili listede öyle görünürken 'rgb load' ve
+			# 'status --json' '8 9 10' diyordu — aynı profilin üç ayrı yüzü.
+			# Sayı olmayan alan olduğu gibi kalır: bozuk profili listede gizlemek
+			# yerine göstermek bilinçli bir karar (bkz. ARCHITECTURE.md §7).
+			for k in "${!vals[@]}"; do
+				[[ ${vals[k]} =~ ^[0-9]+$ ]] && vals[k]=$(( 10#${vals[k]} ))
+			done
 			printf '  %-14s %s\n' "${f##*/}" "${vals[*]}"
 		done
 	else
@@ -1032,6 +1045,11 @@ usage() {
 # Fazladan argümanı sessizce yutmak yanlış varsayımı gizliyor: 'rgb 255 0 0 50'
 # yazan kullanıcı dördüncü sayıyı parlaklık sanıyor ve hiçbir uyarı almıyordu.
 # 'status' bunu zaten reddediyordu; kural artık her dalda geçerli.
+#
+# 'her dalda' bir süre yalnızca yorumda geçerliydi: 'help' ve '--version' bu
+# denetimin dışında kalmıştı, yani 'rgb help save' kullanıcıya komut başına yardım
+# diye bir şey varmış izlenimi verip genel yardımı basıyor ve rc=0 dönüyordu.
+# Yorumun koddan önde gitmesi bu depoda ayrı bir hata sayılır — yorumlar taşıyıcı.
 check_argc() {
 	local maxn=$1; shift
 	(( $# <= maxn )) || die extra_arg "${*:maxn+1:1}"
@@ -1051,8 +1069,8 @@ main() {
 				*)      die status_unknown_opt "$2" ;;
 			esac
 			;;
-		help|-h|--help)  usage ;;
-		--version|-V)    printf '%s %s\n' "$PROG" "$VERSION" ;;
+		help|-h|--help)  check_argc 1 "$@"; usage ;;
+		--version|-V)    check_argc 1 "$@"; printf '%s %s\n' "$PROG" "$VERSION" ;;
 		list|ls)         check_argc 1 "$@"; cmd_list ;;
 		save)            check_argc 2 "$@"; cmd_save "${2-}" ;;
 		load)            check_argc 2 "$@"; cmd_load "${2-}" ;;

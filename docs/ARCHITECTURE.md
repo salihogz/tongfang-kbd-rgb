@@ -249,8 +249,25 @@ odak vermiyor ve ekran okuyucuya "generic" görünüyorlar. İkisi de `focusable
 Shift ile büyük adım). Aksi halde uygulamanın ana kontrolü fare olmadan hiç
 erişilemez, tek klavye yolu hex kutusu olurdu — ve bu hiçbir yerde yazmıyordu.
 
-Tuşla gelen değişiklik doğrudan kalıcı uygulanır, throttle'a girmez: sürüklemeden
-farklı olarak tuşa basmak tek ve kesin bir eylemdir, "ara adım" diye bir şey yok.
+Çarkın AT-SPI'daki sayısal değeri (`VALUE_NOW`) yalnızca **tonu** izler, çünkü
+AT-SPI'da iki eksenli bir değer rolü yok. Doygunluk `VALUE_TEXT` ile bildiriliyor
+("ton 210 derece, doygunluk %80") ve sözleşme gereği `VALUE_TEXT` varsa sayısal
+değerin önüne geçiyor — ekran okuyucunun okuduğu şey o. Doygunluğu ayrı bir
+kaydırıcıya bölmek "tek bir iki eksenli yüzey" olmanın kendisini bozardı, o yüzden
+bilerek bölünmedi. Ödün şu: `VALUE_TEXT`'i yok sayan bir istemci doygunluğu göremez.
+
+Tuşla gelen değişiklik de sürükleme gibi throttle'dan geçer — ilk tasarımda
+geçmiyordu ve burada "tuşa basmak tek ve kesin bir eylemdir" diye yazıyordu. Yanlış
+çıktı: ok tuşunun otomatik tekrarı basılı tutulduğunda saniyede ~30 adım üretiyor,
+yani sürüklemeden daha hızlı. Her adım `/var/lib/rgb/color`'a yazınca disk trafiği
+sürüklemedekinin iki katına çıkıyordu.
+
+Şimdi önizleme anında, kalıcı kayıt seri bittikten `KEY_COMMIT_MS` (300 ms) sonra
+oluyor. Bunun bir bedeli var ve ödeniyor: 300 ms dolmadan pencere kapanırsa bekleyen
+kayıt düşerdi — LED'de yeni renk, durum dosyasında eski renk, bir sonraki boot'ta
+`rgb restore` eskisini geri getiriyor ve renk kendiliğinden değişmiş görünüyordu.
+`_on_close` bu yüzden bekleyen kaydı atmadan önce **bir kez çalıştırır**. Aynı yol
+dil değişiminde de geçiliyor, çünkü `_rebuild()` pencereyi `close()` ile yıkıyor.
 
 ### Dış değişiklikleri yakalama
 
@@ -314,8 +331,16 @@ bin/rgb  <--- RGB_LANG ezer --- gui/rgb-gui
 
 Öncelik iki tarafta da aynı: `RGB_LANG` > yapılandırma > sistem locale > `en`.
 
+Yolun kendisi de sabit değil, iki tarafta da aynı sırayla çözülüyor:
+`RGB_CONFIG_DIR` > `XDG_CONFIG_HOME/rgb` > `~/.config/rgb`. Yukarıdaki şema
+yaygın hâli gösteriyor; `XDG_CONFIG_HOME`'u kaydırmış bir kullanıcıda dosya
+başka yerdedir ve iki taraf yine aynı yere bakar. `RGB_CONFIG_DIR` bir test
+kancası — `RGB_LED` ve `RGB_STATE_DIR` gibi, `tests/run.sh` sahte ağacı bununla
+kuruyor ve bu yüzden kullanıcıya giden yardım metninde belgelenmiyor.
+
 Ayarın `/var/lib/rgb` altında **olmamasının** sebebi: orası makine durumu ve root'a
-ait, bu ise kullanıcı tercihi. GSettings daha "GNOME'ca" olurdu ama şema derleyip
+ait, bu ise kullanıcı tercihi. Aynı ayrım kaldırmada da geçerli:
+`uninstall.sh --purge` `/var/lib/rgb`'yi siler, yapılandırmaya dokunmaz. GSettings daha "GNOME'ca" olurdu ama şema derleyip
 kurmak `install.sh`'a bir adım daha ekler ve bash tarafı her çalıştırmada bir
 `gsettings` forku yapardı (2 ms'lik bir komutta kayda değer). Düz metin ikisinin de
 ucuza okuyabildiği tek biçim — ve kullanıcı dosyayı elle de düzenleyebiliyor.

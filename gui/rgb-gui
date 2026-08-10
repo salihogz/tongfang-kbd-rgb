@@ -512,6 +512,11 @@ class Cli:
         """
         env = dict(os.environ)
         env["RGB_LANG"] = LANG
+        # Miras alınan RGB_NO_SAVE'i düşür. 'RGB_NO_SAVE=1 rgb-gui' (hata ayıklarken
+        # tipik) ile açıldığında bu değişken her alt sürece geçiyordu: hiçbir renk
+        # hiçbir zaman kalıcı olmuyor ve arayüz bunu hiç belli etmiyordu. Önizleme
+        # yolu değişkeni zaten kendi kuruyor (spawn), yani buradan gelmesine gerek yok.
+        env.pop("RGB_NO_SAVE", None)
         return env
 
     def run(self, *args):
@@ -564,8 +569,10 @@ class Cli:
             Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE
         )
         launcher.setenv("RGB_LANG", LANG, True)
-        if no_save:
-            launcher.setenv("RGB_NO_SAVE", "1", True)
+        # Her iki dalı da açıkça kur. 'else' olmadan, arayüzün kendisi RGB_NO_SAVE=1
+        # ile başlatılmışsa kalıcı olması gereken çağrılar da miras yoluyla kaydı
+        # atlıyordu (_env'deki aynı hatanın asenkron ikizi).
+        launcher.setenv("RGB_NO_SAVE", "1" if no_save else "0", True)
         try:
             proc = launcher.spawnv([self.path, *args])
         except GLib.Error as e:
@@ -730,6 +737,14 @@ class ColorWheel(Gtk.DrawingArea):
         self.queue_draw()
 
     def _announce(self):
+        # VALUE_NOW tek eksenli: çark iki eksenli (ton + doygunluk) ama AT-SPI'da
+        # iki eksenli bir değer rolü yok. Doygunluk değişince VALUE_NOW kıpırdamaz;
+        # taşıyan şey VALUE_TEXT ve bu bir kaza değil — AT-SPI sözleşmesinde
+        # VALUE_TEXT varsa sayısal değerin önüne geçiyor, ekran okuyucu onu okuyor.
+        # Alternatif doygunluğu ayrı bir kaydırıcı yapmaktı: iki eksenli tek bir
+        # yüzey olmak bu kontrolün bütün varlık sebebi, ikiye bölmek onu çözmez.
+        # Bu yüzden VALUE_TEXT'i silmek görünürde zararsız ama doygunluğu ekran
+        # okuyucudan tamamen koparır; tests/run.sh onu bu yüzden bekçiliyor.
         self.update_property(
             [Gtk.AccessibleProperty.VALUE_NOW, Gtk.AccessibleProperty.VALUE_TEXT],
             [
@@ -1574,12 +1589,18 @@ class Window(Adw.ApplicationWindow):
             return
         new = Window(app, self.cli)
         new.present()
-        if self._prefs is not None:
+        had_prefs = self._prefs is not None
+        if had_prefs:
             self._prefs.force_close()
         self.close()
         # Kullanıcı tercihler penceresindeydi; onu yeni dilde geri aç, yoksa
-        # ayarların ortasında ana pencereye düşmüş olurdu.
-        new._open_preferences()
+        # ayarların ortasında ana pencereye düşmüş olurdu. Koşul şart: bu satır
+        # bir süre koşulsuzdu ve doğru çalışıyor görünüyordu, çünkü _rebuild'in
+        # tek çağıranı tercihler diyaloğuydu. do_activate da dil değişince buraya
+        # girince (dosya elle düzenlenmişse) hiç açılmamış bir tercihler penceresi
+        # kendiliğinden açılıyordu.
+        if had_prefs:
+            new._open_preferences()
 
     # --- yardımcılar ---
 
@@ -1608,8 +1629,12 @@ class Window(Adw.ApplicationWindow):
 
     def _preview_error(self, message):
         # Önizleme adımı patladıysa sonraki adımlar da patlar (LED kayboldu, izin
-        # gitti). Bekleyeni atıyoruz; yoksa kullanıcı fareyi bırakana kadar
-        # saniyede ~15 başarısız süreç doğuyor ve her biri toast istiyor.
+        # gitti). Sırada bekleyen adımı atıyoruz — o adımın da patlayacağı belli.
+        #
+        # Bu cancel() sel'i DURDURMUYOR, sadece bir adım kısaltıyor: sürükleme
+        # sürerken bir sonraki push() zamanlayıcıyı yeniden kuruyor. Yorum bir süre
+        # "yoksa saniyede ~15 başarısız süreç doğuyor" diyerek fazlasını vaat
+        # ediyordu; seli asıl tutan şey _toast'taki tekrar eleme.
         self.color_throttle.cancel()
         self._toast(message)
 
@@ -1673,14 +1698,35 @@ class Window(Adw.ApplicationWindow):
             self._updating = False
 
     def _on_close(self, _win):
-        self._closed = True
-        if self._dbus is not None and self._dbus_sub:
-            self._dbus.signal_unsubscribe(self._dbus_sub)
-        self.color_throttle.cancel()
-        self.bri_throttle.cancel()
+        # Bekleyen klavye kaydını ATMADAN ÖNCE çalıştır. Eskiden yalnızca kaynak
+        # kaldırılıyordu ve bu sessiz bir renk kaybıydı: ok tuşuyla rengi değiştirip
+        # 300 ms dolmadan pencereyi kapatan kullanıcı LED'de yeni rengi görüyor ama
+        # /var/lib/rgb/color eski renkte kalıyordu — bir sonraki boot'ta 'rgb restore'
+        # eskisini geri yüklüyor ve renk kendiliğinden değişmiş gibi görünüyordu.
+        # Dil değiştirmede de tetikleniyordu: _rebuild() pencereyi close() ile yıkıyor.
+        # Sıra önemli: _closed bayrağı _on_color_committed'dan sonra kalkmalı, çünkü
+        # _on_key_commit_timeout kapalı pencerede kaydı bilerek atlıyor.
         if self._key_commit_source is not None:
             GLib.source_remove(self._key_commit_source)
             self._key_commit_source = None
+            self.color_throttle.cancel()
+            # _on_color_committed değil: o _run üzerinden gidiyor ve sonunda
+            # refresh() ile pencereyi tazeliyor. Kapanmakta olan pencerede widget
+            # dokunmanın yeri yok; burada tek gereken kalıcı kayıt. Hata da
+            # yutuluyor, çünkü gösterilecek bir toast'ın ömrü kalmadı.
+            try:
+                self.cli.run(*[str(c) for c in self._current_rgb()])
+            except CliError:
+                pass
+        self._closed = True
+        if self._dbus is not None and self._dbus_sub:
+            self._dbus.signal_unsubscribe(self._dbus_sub)
+            # Kimliği sıfırla: 'close-request' ikinci kez gelebiliyor (_rebuild'in
+            # close()'u ile kullanıcının kapatması çakışırsa) ve ölü bir kimlikle
+            # ikinci signal_unsubscribe GLib critical basıyor.
+            self._dbus_sub = 0
+        self.color_throttle.cancel()
+        self.bri_throttle.cancel()
         return False
 
 
@@ -1697,8 +1743,25 @@ class Application(Adw.Application):
         # Değeri DOSYADAN okuyoruz, saklanan bir alandan değil: 'activate' çalışan
         # örneğe de iletiliyor ve saklanan başlangıç değeri oturum içinde yapılan
         # tema değişikliğini geri alıyordu (bkz. current_theme).
-        apply_theme(current_theme())
+        conf = read_config()
+        apply_theme(current_theme(conf))
+
+        # Dil de aynı muameleyi görmeli, ve bir süre görmüyordu: temayı her
+        # 'activate'te tazeleyip dili yalnızca main()'de bir kez kurmak, dosyayı
+        # elle 'lang=tr' yapıp (ARCHITECTURE.md §8 bunu açıkça destekliyor) menüden
+        # simgeye tekrar tıklayan kullanıcıda temayı değiştirip dili değiştirmiyordu
+        # — aynı anda 'rgb status' Türkçe basarken pencere İngilizce kalıyordu, yani
+        # tam da §8'in "ayrışmanın sessizce olabileceği tek yer" dediği durum.
+        lang = resolve_language(conf)
         win = self.props.active_window
+        if lang != LANG:
+            set_language(lang)
+            # Temadan farkı: libadwaita renk şemasını canlı uyguluyor, dil ise
+            # pencerenin yeniden kurulmasını gerektiriyor (bkz. _rebuild).
+            if win is not None:
+                win._rebuild()
+                self.props.active_window.present()
+                return
         if not win:
             win = Window(self, self.cli)
         win.present()
