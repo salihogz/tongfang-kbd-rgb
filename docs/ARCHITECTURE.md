@@ -257,3 +257,110 @@ farklı olarak tuşa basmak tek ve kesin bir eylemdir, "ara adım" diye bir şey
 Parlaklık GNOME kaydırıcısından veya Fn tuşlarından da değişir. Arayüz sysfs'i
 yoklamaz; UPower'ın `BrightnessChanged` D-Bus sinyalini dinler. Sysfs dosyaları
 inotify ile güvenilir şekilde izlenemediği için yoklama tek alternatifti.
+
+## 8. Dil ve tema
+
+Araç iki dilli: taban İngilizce, üstüne Türkçe biniyor. Depo GitHub'da ve "bu araç
+benim makinemde çalışır mı" diye gelen okur Türkçe bir arayüzden hiçbir şey
+anlamazdı; öte yandan aracın tek gerçek kullanıcısı Türkçe konuşuyor. İkisini de
+karşılamanın yolu seçilebilir dil.
+
+**Yorumlar, `docs/` ve `README.md` Türkçe kalır.** Çevrilen yalnızca kullanıcıya
+giden metin. Yorumlardaki gerekçeler projenin hafızası ve onları çevirmek hiçbir
+okura hizmet etmezdi.
+
+### Kim neyi çeviriyor
+
+| Katman | Mekanizma | Yer |
+|---|---|---|
+| `bin/rgb` | `MSG` ilişkisel dizisi, `die`/`warn`/`say <anahtar>` | `msg_init` |
+| `gui/rgb-gui` | `TEXTS` sözlüğü, `_("anahtar", arg...)` | modül başı |
+| Yardım metni | iki ayrı heredoc | `usage_en` / `usage_tr` |
+| Menü girdisi | `.desktop` `Name[tr]=` | masaüstü çiziyor, uygulama değil |
+
+Yardım metni bilerek katalogda değil: 40 satırlık hizalı bir bloğu anahtar anahtar
+bölmek onu okunmaz yapardı ve hizası ilk düzenlemede bozulurdu.
+
+### gettext neden yok
+
+`.po`/`.mo` derleme adımı gerektiriyor ve `install.sh`'a `msgfmt` bağımlılığı +
+katalog kurulumu eklerdi. Toplam ~100 metin için bu, kazandırdığından fazlasını
+götürüyor. Kataloglar script içinde literal olduğu için `LC_ALL=C` (bkz. §aşağı)
+çıktı dilini etkilemiyor.
+
+### LC_ALL=C tuzağı — iki kez
+
+`bin/rgb` ayrıştırma doğruluğu için `export LC_ALL=C` yapıyor (tr_TR collation'da
+`[A-Za-z0-9]` aralığından `i`/`I` düşüyor). Bunun dil seçimiyle kesişmesi iki ayrı
+hataya yol açacaktı:
+
+1. **Betikte:** `LC_ALL=C`'den sonra `LANG`'a bakmak her zaman `C` der, yani sistem
+   dili Türkçe olan makinede arayüz İngilizce açılırdı. `LOCALE_HINT` bu yüzden o
+   satırın **üstünde**, ham değeri saklıyor.
+2. **Testte:** `tests/run.sh` kendi `grep`'lerini yapıyor ve C locale'inde değildi.
+   Katalog taramasındaki `[a-z_]+` anahtarları ilk `i` harfinden kesiyordu
+   (`black_warning` → `black_warn`), yani test geliştiricinin `LANG`'ına göre
+   yeşil ya da kırmızı oluyordu. Paket artık kendisi de `LC_ALL=C` ile koşuyor.
+
+### Dilin kaynağı: tek dosya, iki okuyucu
+
+```
+~/.config/rgb/config        lang=en|tr|auto     theme=system|light|dark
+   |                                |
+   |  (okur)                        |  (yalnızca arayüz okur)
+   v                                v
+bin/rgb  <--- RGB_LANG ezer --- gui/rgb-gui
+```
+
+Öncelik iki tarafta da aynı: `RGB_LANG` > yapılandırma > sistem locale > `en`.
+
+Ayarın `/var/lib/rgb` altında **olmamasının** sebebi: orası makine durumu ve root'a
+ait, bu ise kullanıcı tercihi. GSettings daha "GNOME'ca" olurdu ama şema derleyip
+kurmak `install.sh`'a bir adım daha ekler ve bash tarafı her çalıştırmada bir
+`gsettings` forku yapardı (2 ms'lik bir komutta kayda değer). Düz metin ikisinin de
+ucuza okuyabildiği tek biçim — ve kullanıcı dosyayı elle de düzenleyebiliyor.
+
+Arayüz her `rgb` çağrısına `RGB_LANG`'ı **açıkça** geçiriyor. CLI dili kendi de
+çözebilir, ama arayüzdeki seçim henüz diske yazılmamışken ikisi ayrışabilirdi:
+Türkçe pencerede İngilizce bir hata toast'ı. `tests/run.sh` dokuz farklı
+(ortam, dosya, locale) bileşiminde iki tarafın aynı dile vardığını doğruluyor —
+ayrışmanın sessizce olabileceği tek yer burası.
+
+`status --json` dilden bağımsız, ama artık bir `lang` alanı taşıyor. Arayüz onu
+kullanmıyor; ayrışma olduğunda hangi tarafın kaydığını görebilmek için orada.
+
+### Dil değişince pencere yeniden kuruluyor
+
+`_rebuild()` pencereyi yıkıp yenisini kuruyor. Alternatif, çevrilebilir her
+widget'ın referansını tutup bir `retranslate()` yazmaktı: kırk kadar widget, ve
+yeni bir etiket eklerken listeye eklemeyi unutmak yarı çevrilmiş bir pencere
+bırakırdı — hiçbir test de yakalamazdı. Yeniden kurmak durumu da tazeliyor; renk
+ve profiller zaten `refresh()` ile CLI'dan geliyor, pencerede saklanan bir şey yok.
+
+Yeni pencere eskisi kapanmadan **önce** kuruluyor: son pencere yok edilince
+GApplication çıkmaya hazırlanıyor, sıra tersine dönerse uygulama kendini kapatır.
+
+### Tema
+
+`Adw.StyleManager` ile `DEFAULT` / `FORCE_LIGHT` / `FORCE_DARK`. `FORCE_*` yalnızca
+bu uygulamayı etkiliyor; sistem genelinde bir şey değiştirmiyoruz. Tema `do_activate`
+içinde uygulanıyor — `Adw.StyleManager` ancak libadwaita başlatıldıktan sonra
+anlamlı ve bunu `Adw.Application`'ın startup'ı yapıyor.
+
+Değer her `do_activate`'te **dosyadan yeniden okunuyor** (`current_theme`), bir kez
+yakalanıp saklanmıyor. İlk sürüm başlangıç değerini `Application.theme`'e alıyordu
+ve `FLAGS_NONE` altında `activate` çalışan örneğe iletildiği için — uygulama
+açıkken menüden tekrar tıklamak yeter — oturum içinde Koyu'ya alınan tema, dosyada
+`theme=dark` yazmasına rağmen eskisine geri dönüyordu.
+
+Dilden farklı olarak tema değişimi pencereyi yeniden kurmuyor: libadwaita renk
+şemasını canlı uyguluyor.
+
+### Yüzde işaretinin yeri de çeviridir
+
+`%70` (Türkçe) ve `70%` (İngilizce). Bu dört yerde `"%%%d" % pct` diye sabitlenmişti
+ve kataloğa taşınan onca metnin arasında gözden kaçtı: İngilizce pencere `%70`
+gösterirken CLI aynı anda `70%` basıyordu. Artık `pct` anahtarından geliyor.
+Genel ders: çeviri taraması "harf içeren string" diye yapılırsa biçim dizeleri
+elekten geçer — `tests/run.sh` bu yüzden koda karşı ayrıca `%%%d ... %` deseni
+arıyor.

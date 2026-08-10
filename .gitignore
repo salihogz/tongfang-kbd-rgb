@@ -8,3 +8,5 @@ __pycache__/
 # Yerel Claude Code araçları — projeye ait değil, makineye ait.
 # CLAUDE.md kök dizinde ve o depoya dahil; burada dışlanan sadece .claude/ altı.
 .claude/
+.serena/
+generated_code/

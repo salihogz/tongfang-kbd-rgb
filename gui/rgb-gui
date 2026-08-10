@@ -8,8 +8,10 @@
 # yazsaydık zamanla ikisi ayrışırdı ve CLI'da düzeltilen bir hata burada yaşamaya
 # devam ederdi. Bkz. docs/ARCHITECTURE.md §7.
 #
-# Durumu 'rgb status --json' ile okuyoruz. Türkçe 'rgb status' çıktısını regex'le
-# ayrıştırmak, kullanıcıya giden metni farkında olmadan bir API'ye çevirirdi.
+# Durumu 'rgb status --json' ile okuyoruz. İnsan 'rgb status' çıktısını regex'le
+# ayrıştırmak, kullanıcıya giden metni farkında olmadan bir API'ye çevirirdi —
+# çıktı iki dilli olduktan sonra bu artık "dili değiştirince arayüz bozulur"
+# demek olurdu.
 
 import colorsys
 import json
@@ -51,20 +53,320 @@ TONE_BAR_W = 34
 SWATCH_SIZE = 26
 
 # Hazır renkler — CLI'daki COLORS tablosundan ton çemberini dolaşan bir seçki.
+# Adlar burada değil katalogda: liste modül yüklenirken kuruluyor, dil ise pencere
+# kurulurken biliniyor. Ad metni burada dursaydı dili değiştirmek onları çevirmezdi.
 PRESETS = [
-    ("Kırmızı", (255, 0, 0)),
-    ("Turuncu", (255, 90, 0)),
-    ("Altın", (255, 180, 0)),
-    ("Limon", (140, 255, 0)),
-    ("Deniz", (0, 200, 160)),
-    ("Gök", (0, 140, 255)),
-    ("Menekşe", (120, 60, 255)),
-    ("Pembe", (255, 60, 140)),
+    ("preset_red", (255, 0, 0)),
+    ("preset_orange", (255, 90, 0)),
+    ("preset_gold", (255, 180, 0)),
+    ("preset_lime", (140, 255, 0)),
+    ("preset_teal", (0, 200, 160)),
+    ("preset_azure", (0, 140, 255)),
+    ("preset_violet", (120, 60, 255)),
+    ("preset_pink", (255, 60, 140)),
 ]
 
 UPOWER_NAME = "org.freedesktop.UPower"
 UPOWER_IFACE = "org.freedesktop.UPower.KbdBacklight"
 UPOWER_PATH = "/org/freedesktop/UPower/KbdBacklight"
+
+
+# --- yapılandırma ------------------------------------------------------------
+#
+# Aynı dosyayı bin/rgb da okuyor. GSettings şeması daha "GNOME'ca" olurdu ama
+# şemayı derleyip kurmak install.sh'a bir adım daha ekler ve bash tarafı ayarı
+# okumak için her çalıştırmada bir 'gsettings' forku yapardı (ölçülen süreç
+# maliyeti 2 ms'lik komutun katı). Düz metin, ikisinin de ucuza okuyabildiği tek
+# biçim — ve kullanıcı dosyayı elle de düzenleyebiliyor.
+#
+# Yol bin/rgb'deki ile birebir aynı olmalı; ayrışırsa iki taraf farklı dil okur.
+CONFIG_DIR = os.environ.get("RGB_CONFIG_DIR") or os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "rgb"
+)
+CONFIG_FILE = os.path.join(CONFIG_DIR, "config")
+
+
+def read_config():
+    """'anahtar=değer' -> sözlük. Dosya yoksa ya da okunamıyorsa boş.
+
+    Ayarı okuyamamak uygulamayı açmamak için sebep değil; varsayılanlarla açılır.
+    """
+    conf = {}
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                conf[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return conf
+
+
+def write_config(key, value):
+    """Tek anahtarı güncelle, dosyanın geri kalanını olduğu gibi bırak.
+
+    Dosyayı baştan yazmak yorumları ve bilmediğimiz anahtarları silerdi. Bu dosya
+    bin/rgb ile paylaşılıyor: yarın CLI'a eklenen bir ayarı arayüz sessizce
+    silmemeli.
+
+    Yazım atomik (yaz + rename). Aksi halde tam o anda çalışan bir 'rgb' komutu
+    yarım yazılmış dosyayı okuyabilirdi; sürükleme sırasında saniyede ~15 'rgb'
+    süreci koşuyor, yani pencere dar değil.
+    """
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        lines = []
+
+    out, replaced = [], False
+    for line in lines:
+        stripped = line.strip()
+        is_key = (
+            stripped
+            and not stripped.startswith("#")
+            and "=" in stripped
+            and stripped.split("=", 1)[0].strip() == key
+        )
+        if not is_key:
+            out.append(line)
+        elif not replaced:
+            out.append("%s=%s" % (key, value))
+            replaced = True
+        # Aynı anahtarın ikinci kopyası düşürülür: bin/rgb "sonuncusu kazanır"
+        # diyor, yani bırakılan bir kopya bizim yazdığımızı geçersiz kılardı.
+    if not replaced:
+        out.append("%s=%s" % (key, value))
+
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        tmp = CONFIG_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(out) + "\n")
+        os.replace(tmp, CONFIG_FILE)
+        return True
+    except OSError:
+        return False
+
+
+# --- tema --------------------------------------------------------------------
+
+THEMES = ("system", "light", "dark")
+
+
+def current_theme(conf=None):
+    """Geçerli tema -> 'system' | 'light' | 'dark'.
+
+    Her seferinde dosyadan okunur, bir kez yakalanıp saklanmaz. Sebebi ölçüldü:
+    tema başlangıçta `Application.theme`'e alınıyordu ve `do_activate` onu tekrar
+    uyguluyordu. FLAGS_NONE ile ikinci bir `rgb-gui` çalıştırmak (ya da menüden
+    yeniden tıklamak) 'activate'i çalışan örneğe iletiyor — yani oturum içinde
+    Koyu'ya alınan tema, dosyada 'dark' yazmasına rağmen eski değere geri
+    dönüyordu.
+    """
+    theme = (read_config() if conf is None else conf).get("theme", "system")
+    return theme if theme in THEMES else "system"
+
+
+def apply_theme(name):
+    """Ayarı libadwaita'ya bildir. 'system' = masaüstünün koyu tema tercihi.
+
+    FORCE_* yalnızca bu uygulamayı etkiliyor; sistem genelinde bir şey
+    değiştirmiyoruz.
+    """
+    scheme = {
+        "light": Adw.ColorScheme.FORCE_LIGHT,
+        "dark": Adw.ColorScheme.FORCE_DARK,
+    }.get(name, Adw.ColorScheme.DEFAULT)
+    Adw.StyleManager.get_default().set_color_scheme(scheme)
+
+
+# --- dil ---------------------------------------------------------------------
+
+LANG = "en"
+
+
+def _norm_lang(raw):
+    """Ham bir dil/locale değerini 'tr' ya da 'en'e indirger.
+
+    bin/rgb'deki 'tr|tr_*|tr.*' deseniyle aynı olmalı: iki taraf aynı girdiden
+    farklı sonuç çıkarırsa arayüz Türkçe, komutun bastığı hata İngilizce olurdu.
+    """
+    return "tr" if raw == "tr" or raw.startswith(("tr_", "tr.")) else "en"
+
+
+def resolve_language(conf=None):
+    """Öncelik: RGB_LANG > yapılandırma > sistem locale > en."""
+    want = os.environ.get("RGB_LANG") or ""
+    if not want:
+        want = (read_config() if conf is None else conf).get("lang", "")
+    if not want or want == "auto":
+        want = (
+            os.environ.get("LC_ALL")
+            or os.environ.get("LC_MESSAGES")
+            or os.environ.get("LANG")
+            or ""
+        )
+    return _norm_lang(want)
+
+
+def set_language(lang):
+    global LANG
+    LANG = lang
+
+
+def _(key, *args):
+    """Katalogdan metin. Türkçe eksikse İngilizce'ye düşer.
+
+    Bilinmeyen anahtarda anahtarın kendisini köşeli parantez içinde döndürüyoruz.
+    Boş string döndürmek düğmeyi etiketsiz bırakır ve hata görünmez olurdu;
+    böyle en azından ekranda okunuyor. tests/run.sh iki katalogu zaten
+    karşılaştırıyor, yani buraya normalde hiç düşülmemeli.
+    """
+    text = TEXTS.get(LANG, {}).get(key) or TEXTS["en"].get(key)
+    if text is None:
+        return "[%s]" % key
+    return text % args if args else text
+
+
+TEXTS = {
+    "en": {
+        "app_title": "Keyboard RGB",
+        "refresh": "Refresh",
+        "menu": "Main menu",
+        "prefs": "Preferences",
+        "led_not_found": "Keyboard LED not found",
+        "retry": "Try again",
+        "rgb_not_found": "'rgb' command not found or not executable.\n"
+        "Has it been installed?  ->  sudo ./install.sh",
+        "exec_failed": "could not run '%s': %s",
+        "cmd_failed": "rgb %s failed",
+        "bad_json": "'%s status --json' did not return valid JSON.\n"
+        "The installed 'rgb' may be out of date — run 'sudo ./install.sh'.\n(%s)",
+        "bad_schema": "'rgb status --json' returned an unexpected schema.\n"
+        "The installed 'rgb' may be out of date — run 'sudo ./install.sh'.\n(%s: %s)",
+        "wheel_label": "Color wheel — left/right hue, up/down saturation",
+        "wheel_value": "hue %d degrees, saturation %d%%",
+        "tone_label": "Tone — up lighter, down darker, middle the selected color",
+        "tone_lighter": "%d%% lighter",
+        "tone_darker": "%d%% darker",
+        "tone_center": "selected tone",
+        "light": "light",
+        "dark": "dark",
+        "hex_tooltip": "#ff7b1e, ff7b1e or #f70 — apply with Enter",
+        # Yüzde işaretinin yeri dile göre değişiyor. Dört yerde '"%%%d" % pct' diye
+        # sabitlenmişti: İngilizce pencerede '%70' yazıyordu, üstelik aynı anda CLI
+        # '70%' basarken. Kataloga taşınan onca metnin arasında gözden kaçtı.
+        "pct": "%d%%",
+        "brightness_heading": "Lamp brightness (shared with GNOME)",
+        "presets_heading": "Presets",
+        "random_tooltip": "Random vivid color",
+        "preset_red": "Red",
+        "preset_orange": "Orange",
+        "preset_gold": "Gold",
+        "preset_lime": "Lime",
+        "preset_teal": "Teal",
+        "preset_azure": "Azure",
+        "preset_violet": "Violet",
+        "preset_pink": "Pink",
+        "profiles_heading": "Profiles",
+        "profile_name": "profile name",
+        "save": "Save",
+        "save_hint": "Saved: the current color + lamp brightness",
+        "no_profiles": "No profiles yet",
+        "no_profiles_sub": "Pick a color, type a name below and press Save",
+        "profile_corrupt": "corrupt — the file may have been edited by hand",
+        "load": "Load",
+        "delete": "Delete",
+        "delete_heading": "Delete '%s'?",
+        "delete_body": "The profile file is deleted permanently.",
+        "cancel": "Cancel",
+        "need_name": "Type a profile name first",
+        "bad_color": "Could not parse color: '%s'",
+        "prefs_appearance": "Appearance",
+        "prefs_theme": "Theme",
+        "prefs_theme_sub": "Applies to this window only, not to the rest of the system",
+        "theme_system": "System default",
+        "theme_light": "Light",
+        "theme_dark": "Dark",
+        "prefs_language_group": "Language",
+        "prefs_language": "Interface language",
+        "prefs_language_sub": "Also applies to the 'rgb' command in the terminal",
+        "lang_system": "System language",
+        "lang_en": "English",
+        "lang_tr": "Türkçe",
+        "lang_env_locked": "Pinned by the RGB_LANG environment variable",
+        "config_write_failed": "Could not save the setting (%s)",
+    },
+    "tr": {
+        "app_title": "Klavye RGB",
+        "refresh": "Yenile",
+        "menu": "Ana menü",
+        "prefs": "Tercihler",
+        "led_not_found": "Klavye LED'i bulunamadı",
+        "retry": "Tekrar dene",
+        "rgb_not_found": "'rgb' komutu bulunamadı veya çalıştırılabilir değil.\n"
+        "Kurulum yapıldı mı?  ->  sudo ./install.sh",
+        "exec_failed": "'%s' çalıştırılamadı: %s",
+        "cmd_failed": "rgb %s başarısız",
+        "bad_json": "'%s status --json' geçerli JSON döndürmedi.\n"
+        "Kurulu 'rgb' sürümü eski olabilir — 'sudo ./install.sh' çalıştır.\n(%s)",
+        "bad_schema": "'rgb status --json' beklenmedik bir şema döndürdü.\n"
+        "Kurulu 'rgb' sürümü eski olabilir — 'sudo ./install.sh' çalıştır.\n(%s: %s)",
+        "wheel_label": "Renk çarkı — sol/sağ ton, yukarı/aşağı doygunluk",
+        "wheel_value": "ton %d derece, doygunluk %%%d",
+        "tone_label": "Ton — yukarı açık, aşağı koyu, orta seçilen renk",
+        "tone_lighter": "%%%d daha açık",
+        "tone_darker": "%%%d daha koyu",
+        "tone_center": "seçilen ton",
+        "light": "açık",
+        "dark": "koyu",
+        "hex_tooltip": "#ff7b1e, ff7b1e veya #f70 — Enter ile uygula",
+        "pct": "%%%d",
+        "brightness_heading": "Lamba parlaklığı (GNOME ile ortak)",
+        "presets_heading": "Hazır renkler",
+        "random_tooltip": "Rastgele canlı renk",
+        "preset_red": "Kırmızı",
+        "preset_orange": "Turuncu",
+        "preset_gold": "Altın",
+        "preset_lime": "Limon",
+        "preset_teal": "Deniz",
+        "preset_azure": "Gök",
+        "preset_violet": "Menekşe",
+        "preset_pink": "Pembe",
+        "profiles_heading": "Profiller",
+        "profile_name": "profil adı",
+        "save": "Kaydet",
+        "save_hint": "Kaydedilen: mevcut renk + lamba parlaklığı",
+        "no_profiles": "Henüz profil yok",
+        "no_profiles_sub": "Bir renk seç, aşağıya ad yazıp Kaydet'e bas",
+        "profile_corrupt": "bozuk — dosya elle düzenlenmiş olabilir",
+        "load": "Yükle",
+        "delete": "Sil",
+        "delete_heading": "'%s' silinsin mi?",
+        "delete_body": "Profil dosyası kalıcı olarak silinir.",
+        "cancel": "Vazgeç",
+        "need_name": "Önce bir profil adı yaz",
+        "bad_color": "Renk anlaşılamadı: '%s'",
+        "prefs_appearance": "Görünüm",
+        "prefs_theme": "Tema",
+        "prefs_theme_sub": "Yalnızca bu pencereyi etkiler, sistemin geri kalanını değil",
+        "theme_system": "Sistem varsayılanı",
+        "theme_light": "Açık",
+        "theme_dark": "Koyu",
+        "prefs_language_group": "Dil",
+        "prefs_language": "Arayüz dili",
+        "prefs_language_sub": "Terminaldeki 'rgb' komutu için de geçerli",
+        "lang_system": "Sistem dili",
+        "lang_en": "English",
+        "lang_tr": "Türkçe",
+        "lang_env_locked": "RGB_LANG ortam değişkeni tarafından sabitlenmiş",
+        "config_write_failed": "Ayar kaydedilemedi (%s)",
+    },
+}
 
 
 def clamp(v, lo, hi):
@@ -198,10 +500,19 @@ class Cli:
         )
         self.last_warning = ""
         if not self.path:
-            raise CliError(
-                "'rgb' komutu bulunamadı veya çalıştırılabilir değil.\n"
-                "Kurulum yapıldı mı?  ->  sudo ./install.sh"
-            )
+            raise CliError(_("rgb_not_found"))
+
+    def _env(self):
+        """CLI'ı arayüzle aynı dile zorla.
+
+        'rgb' dili yapılandırmadan kendi de çözebiliyor, ama arayüzdeki dil
+        seçimi henüz diske yazılmamışken (ya da RGB_LANG ile geçici olarak
+        ezilmişken) ikisi ayrışırdı: Türkçe pencerede İngilizce bir hata toast'ı.
+        Açıkça geçirmek bu ihtimali tamamen kaldırıyor.
+        """
+        env = dict(os.environ)
+        env["RGB_LANG"] = LANG
+        return env
 
     def run(self, *args):
         """Senkron çalıştır. Düğmeye basınca olan işler için — birkaç ms sürer.
@@ -215,16 +526,20 @@ class Cli:
         self.last_warning = ""
         try:
             p = subprocess.run(
-                [self.path, *args], capture_output=True, text=True, check=False
+                [self.path, *args],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=self._env(),
             )
         except OSError as e:
-            raise CliError("'%s' çalıştırılamadı: %s" % (self.path, e)) from e
+            raise CliError(_("exec_failed", self.path, e)) from e
         if p.returncode != 0:
             # Tam metni sakla. CLI'ın çok satırlı hataları ("LED bulunamadı" + iki
             # satır çözüm önerisi) ilk satıra kırpılınca kullanıcıya tam olarak ne
             # yapacağını söyleyen kısım kayboluyordu.
-            msg = (p.stderr.strip() or p.stdout.strip()) or (
-                "rgb %s başarısız" % " ".join(args)
+            msg = (p.stderr.strip() or p.stdout.strip()) or _(
+                "cmd_failed", " ".join(args)
             )
             raise CliError(msg)
         self.last_warning = p.stderr.strip()
@@ -239,19 +554,16 @@ class Cli:
             return json.loads(out)
         except ValueError as e:
             # En sık sebebi bu: depo ilerlemiş, /usr/local/bin/rgb eski kalmış.
-            # Eski sürüm '--json'u yok sayıp Türkçe insan çıktısı basıyor ve
-            # kullanıcı "Expecting value: line 1 column 1" gibi bir şey görüyordu.
-            raise CliError(
-                "'%s status --json' geçerli JSON döndürmedi.\n"
-                "Kurulu 'rgb' sürümü eski olabilir — 'sudo ./install.sh' çalıştır.\n"
-                "(%s)" % (self.path, e)
-            ) from e
+            # Eski sürüm '--json'u yok sayıp insan çıktısı basıyor ve kullanıcı
+            # "Expecting value: line 1 column 1" gibi bir şey görüyordu.
+            raise CliError(_("bad_json", self.path, e)) from e
 
     def spawn(self, args, no_save, on_error):
         """Asenkron çalıştır — sürükleme sırasında arayüz asla bloklanmamalı."""
         launcher = Gio.SubprocessLauncher.new(
             Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE
         )
+        launcher.setenv("RGB_LANG", LANG, True)
         if no_save:
             launcher.setenv("RGB_NO_SAVE", "1", True)
         try:
@@ -268,7 +580,7 @@ class Cli:
                 return
             if ok and not p.get_successful():
                 lines = (err or "").strip().splitlines()
-                on_error(lines[0] if lines else "rgb %s başarısız" % " ".join(args))
+                on_error(lines[0] if lines else _("cmd_failed", " ".join(args)))
 
         proc.communicate_utf8_async(None, None, done)
 
@@ -401,7 +713,7 @@ class ColorWheel(Gtk.DrawingArea):
                 Gtk.AccessibleProperty.VALUE_MIN,
                 Gtk.AccessibleProperty.VALUE_MAX,
             ],
-            ["Renk çarkı — sol/sağ ton, yukarı/aşağı doygunluk", 0.0, 360.0],
+            [_("wheel_label"), 0.0, 360.0],
         )
         self._announce()
         keys = Gtk.EventControllerKey()
@@ -422,8 +734,7 @@ class ColorWheel(Gtk.DrawingArea):
             [Gtk.AccessibleProperty.VALUE_NOW, Gtk.AccessibleProperty.VALUE_TEXT],
             [
                 self.hue * 360.0,
-                "ton %d derece, doygunluk %%%d"
-                % (round(self.hue * 360), round(self.sat * 100)),
+                _("wheel_value", round(self.hue * 360), round(self.sat * 100)),
             ],
         )
 
@@ -588,7 +899,7 @@ class ToneBar(Gtk.DrawingArea):
                 Gtk.AccessibleProperty.VALUE_MIN,
                 Gtk.AccessibleProperty.VALUE_MAX,
             ],
-            ["Ton — yukarı açık, aşağı koyu, orta seçilen renk", -100.0, 100.0],
+            [_("tone_label"), -100.0, 100.0],
         )
         self._announce()
         keys = Gtk.EventControllerKey()
@@ -610,11 +921,11 @@ class ToneBar(Gtk.DrawingArea):
 
     def _announce(self):
         if self.pos > 0.005:
-            text = "%%%d daha açık" % round(self.pos * 100)
+            text = _("tone_lighter", round(self.pos * 100))
         elif self.pos < -0.005:
-            text = "%%%d daha koyu" % round(-self.pos * 100)
+            text = _("tone_darker", round(-self.pos * 100))
         else:
-            text = "seçilen ton"
+            text = _("tone_center")
         self.update_property(
             [Gtk.AccessibleProperty.VALUE_NOW, Gtk.AccessibleProperty.VALUE_TEXT],
             [self.pos * 100.0, text],
@@ -713,7 +1024,7 @@ class ToneBar(Gtk.DrawingArea):
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, cli):
-        super().__init__(application=app, title="Klavye RGB")
+        super().__init__(application=app, title=_("app_title"))
         self.cli = cli
         self.set_default_size(440, 780)
 
@@ -734,6 +1045,7 @@ class Window(Adw.ApplicationWindow):
         self._bri_touch = 0
         self._key_commit_source = None
         self._profiles_sig = None
+        self._prefs = None
 
         self.color_throttle = Throttle(
             THROTTLE_MS,
@@ -766,16 +1078,33 @@ class Window(Adw.ApplicationWindow):
 
     def _build_header(self):
         header = Adw.HeaderBar()
-        btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Yenile")
+        btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("refresh"))
         btn.connect("clicked", lambda _b: self.refresh())
         header.pack_end(btn)
+
+        # Tek girdisi olan bir menü ilk bakışta fazla görünüyor ama tercihler
+        # GNOME'da tam olarak burada aranıyor; doğrudan bir dişli düğmesi koymak
+        # yeri tahmin ettirirdi.
+        action = Gio.SimpleAction.new("preferences", None)
+        action.connect("activate", lambda *_a: self._open_preferences())
+        self.add_action(action)
+
+        menu = Gio.Menu()
+        menu.append(_("prefs"), "win.preferences")
+        header.pack_end(
+            Gtk.MenuButton(
+                icon_name="open-menu-symbolic",
+                menu_model=menu,
+                tooltip_text=_("menu"),
+            )
+        )
         return header
 
     def _build_error_page(self):
         self.error_page = Adw.StatusPage(
-            icon_name="dialog-warning-symbolic", title="Klavye LED'i bulunamadı"
+            icon_name="dialog-warning-symbolic", title=_("led_not_found")
         )
-        btn = Gtk.Button(label="Tekrar dene", halign=Gtk.Align.CENTER)
+        btn = Gtk.Button(label=_("retry"), halign=Gtk.Align.CENTER)
         btn.add_css_class("pill")
         btn.add_css_class("suggested-action")
         btn.connect("clicked", lambda _b: self.refresh())
@@ -823,7 +1152,7 @@ class Window(Adw.ApplicationWindow):
         # 'açık' üstte, 'koyu' altta: çubuğun hangi ucunun ne yaptığını etiketten
         # okumak, tek bir 'koyuluk' başlığından çok daha açık.
         bar_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        for text, widget in (("açık", None), (None, self.tonebar), ("koyu", None)):
+        for text, widget in ((_("light"), None), (None, self.tonebar), (_("dark"), None)):
             if widget is not None:
                 bar_col.append(widget)
                 continue
@@ -834,7 +1163,7 @@ class Window(Adw.ApplicationWindow):
         row.append(bar_col)
 
         self.hex_entry = Gtk.Entry(max_length=9, width_chars=9, xalign=0.5)
-        self.hex_entry.set_tooltip_text("#ff7b1e, ff7b1e veya #f70 — Enter ile uygula")
+        self.hex_entry.set_tooltip_text(_("hex_tooltip"))
         self.hex_entry.connect("activate", self._on_hex_activate)
         # Enter'a basmadan başka yere geçilirse yazılan metin eskiden bir sonraki
         # refresh()'e kadar öylece duruyor, sonra sessizce kayboluyordu: kullanıcı
@@ -868,7 +1197,9 @@ class Window(Adw.ApplicationWindow):
         self.bri_scale.set_draw_value(False)
         self.bri_scale.connect("value-changed", self._on_brightness_changed)
 
-        self.bri_label = Gtk.Label(label="%0", width_chars=5)
+        # Başlangıç etiketi de katalogdan: ilk refresh()'e kadar görünen bu değer
+        # sabit '%0' iken İngilizce pencerede bir an Türkçe biçim görünüyordu.
+        self.bri_label = Gtk.Label(label=_("pct", 0), width_chars=5)
         self.bri_label.add_css_class("dim-label")
         self.bri_label.add_css_class("numeric")
 
@@ -886,7 +1217,7 @@ class Window(Adw.ApplicationWindow):
         card.append(row)
 
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        section.append(self._heading("Lamba parlaklığı (GNOME ile ortak)"))
+        section.append(self._heading(_("brightness_heading")))
         section.append(card)
         return section
 
@@ -899,14 +1230,14 @@ class Window(Adw.ApplicationWindow):
             row_spacing=8,
             homogeneous=True,
         )
-        for name, rgb in PRESETS:
-            btn = Gtk.Button(tooltip_text=name)
+        for key, rgb in PRESETS:
+            btn = Gtk.Button(tooltip_text=_(key))
             btn.add_css_class("flat")
             btn.set_child(Swatch(rgb, size=30))
             btn.connect("clicked", self._on_preset_clicked, rgb)
             flow.append(btn)
 
-        dice = Gtk.Button(label="🎲", tooltip_text="Rastgele canlı renk")
+        dice = Gtk.Button(label="🎲", tooltip_text=_("random_tooltip"))
         dice.add_css_class("flat")
         dice.connect("clicked", self._on_random_clicked)
         flow.append(dice)
@@ -920,7 +1251,7 @@ class Window(Adw.ApplicationWindow):
             child = child.get_next_sibling()
 
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        section.append(self._heading("Hazır renkler"))
+        section.append(self._heading(_("presets_heading")))
         section.append(flow)
         return section
 
@@ -929,10 +1260,10 @@ class Window(Adw.ApplicationWindow):
         self.profile_list.add_css_class("boxed-list")
 
         self.profile_entry = Gtk.Entry(
-            placeholder_text="profil adı", hexpand=True
+            placeholder_text=_("profile_name"), hexpand=True
         )
         self.profile_entry.connect("activate", lambda _e: self._save_profile())
-        save_btn = Gtk.Button(label="Kaydet")
+        save_btn = Gtk.Button(label=_("save"))
         save_btn.add_css_class("suggested-action")
         save_btn.connect("clicked", lambda _b: self._save_profile())
 
@@ -940,14 +1271,12 @@ class Window(Adw.ApplicationWindow):
         save_row.append(self.profile_entry)
         save_row.append(save_btn)
 
-        hint = Gtk.Label(
-            label="Kaydedilen: mevcut renk + lamba parlaklığı", xalign=0
-        )
+        hint = Gtk.Label(label=_("save_hint"), xalign=0)
         hint.add_css_class("caption")
         hint.add_css_class("dim-label")
 
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        section.append(self._heading("Profiller"))
+        section.append(self._heading(_("profiles_heading")))
         section.append(self.profile_list)
         section.append(save_row)
         section.append(hint)
@@ -974,11 +1303,7 @@ class Window(Adw.ApplicationWindow):
                 # hiçbir şey söylemiyor. Sebep pratikte Cli.status'ın JSON hatasıyla
                 # aynı: kurulu 'rgb' deponun gerisinde kalmış ve farklı bir şema
                 # basıyor. Aynı eylemi öner, teknik ayrıntıyı parantezde bırak.
-                msg = (
-                    "'rgb status --json' beklenmedik bir şema döndürdü.\n"
-                    "Kurulu 'rgb' sürümü eski olabilir — 'sudo ./install.sh' çalıştır.\n"
-                    "(%s: %s)" % (type(e).__name__, e)
-                )
+                msg = _("bad_schema", type(e).__name__, e)
             self.error_page.set_description(msg)
             self.stack.set_visible_child_name("error")
 
@@ -1000,7 +1325,7 @@ class Window(Adw.ApplicationWindow):
 
             self._update_readout(rgb)
             self.bri_scale.set_value(status["brightness"]["pct"])
-            self.bri_label.set_label("%%%d" % status["brightness"]["pct"])
+            self.bri_label.set_label(_("pct", status["brightness"]["pct"]))
             self._fill_profiles(status["profiles"])
         finally:
             self._updating = False
@@ -1040,8 +1365,7 @@ class Window(Adw.ApplicationWindow):
 
         if not profiles:
             row = Adw.ActionRow(
-                title="Henüz profil yok",
-                subtitle="Bir renk seç, aşağıya ad yazıp Kaydet'e bas",
+                title=_("no_profiles"), subtitle=_("no_profiles_sub")
             )
             row.set_sensitive(False)
             self.profile_list.append(row)
@@ -1053,14 +1377,14 @@ class Window(Adw.ApplicationWindow):
                 subtitle = "%d %d %d   %s" % (*rgb, to_hex(rgb))
                 if prof.get("brightness") is not None:
                     pct = round(prof["brightness"] * 100 / self._max_brightness)
-                    subtitle += "   %%%d" % pct
+                    subtitle += "   " + _("pct", pct)
             else:
-                subtitle = "bozuk — dosya elle düzenlenmiş olabilir"
+                subtitle = _("profile_corrupt")
 
             row = Adw.ActionRow(title=prof["name"], subtitle=subtitle)
             row.add_prefix(Swatch(rgb))
 
-            load = Gtk.Button(label="Yükle", valign=Gtk.Align.CENTER)
+            load = Gtk.Button(label=_("load"), valign=Gtk.Align.CENTER)
             load.set_sensitive(rgb is not None)
             load.connect("clicked", self._on_load_clicked, prof["name"])
             row.add_suffix(load)
@@ -1068,7 +1392,7 @@ class Window(Adw.ApplicationWindow):
             delete = Gtk.Button(
                 icon_name="user-trash-symbolic",
                 valign=Gtk.Align.CENTER,
-                tooltip_text="Sil",
+                tooltip_text=_("delete"),
             )
             delete.add_css_class("flat")
             delete.connect("clicked", self._on_delete_clicked, prof["name"])
@@ -1119,7 +1443,7 @@ class Window(Adw.ApplicationWindow):
     def _on_hex_activate(self, entry):
         rgb = parse_hex(entry.get_text())
         if rgb is None:
-            self._toast("Renk anlaşılamadı: '%s'" % entry.get_text().strip())
+            self._toast(_("bad_color", entry.get_text().strip()))
             self._update_readout(self._current_rgb())
             return
         self._set_color(rgb)
@@ -1135,7 +1459,7 @@ class Window(Adw.ApplicationWindow):
             return
         pct = int(round(scale.get_value()))
         self._bri_touch = GLib.get_monotonic_time()
-        self.bri_label.set_label("%%%d" % pct)
+        self.bri_label.set_label(_("pct", pct))
         self.bri_throttle.push(pct)
 
     def _on_load_clicked(self, _btn, name):
@@ -1143,11 +1467,10 @@ class Window(Adw.ApplicationWindow):
 
     def _on_delete_clicked(self, _btn, name):
         dialog = Adw.AlertDialog(
-            heading="'%s' silinsin mi?" % name,
-            body="Profil dosyası kalıcı olarak silinir.",
+            heading=_("delete_heading", name), body=_("delete_body")
         )
-        dialog.add_response("cancel", "Vazgeç")
-        dialog.add_response("delete", "Sil")
+        dialog.add_response("cancel", _("cancel"))
+        dialog.add_response("delete", _("delete"))
         dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
@@ -1161,10 +1484,102 @@ class Window(Adw.ApplicationWindow):
     def _save_profile(self):
         name = self.profile_entry.get_text().strip()
         if not name:
-            self._toast("Önce bir profil adı yaz")
+            self._toast(_("need_name"))
             return
         if self._run(lambda: self.cli.run("save", name)):
             self.profile_entry.set_text("")
+
+    # --- tercihler ---
+
+    def _open_preferences(self):
+        """Tema + dil. İkisi de bin/rgb ile paylaşılan ~/.config/rgb/config'e yazılır."""
+        conf = read_config()
+        page = Adw.PreferencesPage()
+
+        appearance = Adw.PreferencesGroup(title=_("prefs_appearance"))
+        theme_row = Adw.ComboRow(
+            title=_("prefs_theme"),
+            subtitle=_("prefs_theme_sub"),
+            model=Gtk.StringList.new(
+                [_("theme_system"), _("theme_light"), _("theme_dark")]
+            ),
+        )
+        theme_row.set_selected(THEMES.index(current_theme(conf)))
+        # Sinyali set_selected'DAN SONRA bağla: tersi olsaydı diyaloğu her açmak
+        # mevcut değeri "yeni seçim" sanıp dosyaya yeniden yazardı.
+        theme_row.connect("notify::selected", self._on_theme_selected)
+        appearance.add(theme_row)
+        page.add(appearance)
+
+        lang_group = Adw.PreferencesGroup(title=_("prefs_language_group"))
+        choices = ("auto", "en", "tr")
+        lang_row = Adw.ComboRow(
+            title=_("prefs_language"),
+            subtitle=_("prefs_language_sub"),
+            model=Gtk.StringList.new([_("lang_system"), _("lang_en"), _("lang_tr")]),
+        )
+        want = conf.get("lang", "auto") or "auto"
+        lang_row.set_selected(choices.index(want) if want in choices else 0)
+        if os.environ.get("RGB_LANG"):
+            # RGB_LANG dosyadaki seçimi eziyor (bin/rgb'de de öyle). Satırı çalışır
+            # bırakmak, seçimi kaydedip hiçbir şeyin değişmediğini görmek demekti;
+            # sebebini söyleyip kapatmak dürüst olan.
+            lang_row.set_sensitive(False)
+            lang_row.set_subtitle(_("lang_env_locked"))
+        else:
+            lang_row.connect("notify::selected", self._on_language_selected, choices)
+        lang_group.add(lang_row)
+        page.add(lang_group)
+
+        dialog = Adw.PreferencesDialog()
+        dialog.add(page)
+        self._prefs = dialog
+        dialog.present(self)
+
+    def _on_theme_selected(self, row, _param):
+        name = THEMES[row.get_selected()]
+        # Önce uygula, sonra kaydet: yazma başarısız olsa bile kullanıcı seçtiği
+        # temayı görsün — ayar kalıcı olmaz ama pencere yalan söylemez.
+        apply_theme(name)
+        if not write_config("theme", name):
+            self._toast(_("config_write_failed", CONFIG_FILE))
+
+    def _on_language_selected(self, row, _param, choices):
+        if not write_config("lang", choices[row.get_selected()]):
+            self._toast(_("config_write_failed", CONFIG_FILE))
+            return
+        new_lang = resolve_language()
+        # "Sistem dili" seçimi görünen dili değiştirmiyor olabilir; pencereyi
+        # boşuna yıkmayalım.
+        if new_lang == LANG:
+            return
+        set_language(new_lang)
+        self._rebuild()
+
+    def _rebuild(self):
+        """Dili uygulamanın tek güvenilir yolu pencereyi yeniden kurmak.
+
+        Alternatif, çevrilebilir her widget'ın referansını tutup bir retranslate()
+        yazmaktı: kırk kadar widget, ve yeni bir etiket eklerken listeye eklemeyi
+        unutmak sessizce yarı çevrilmiş bir pencere bırakırdı — hiçbir test de
+        yakalamazdı. Yeniden kurmak durumu da tazeliyor; renk ve profiller zaten
+        refresh() ile CLI'dan geliyor, pencerede saklanan bir şey yok.
+
+        Yeni pencere eskisi kapanmadan ÖNCE kuruluyor: son pencere yok edilince
+        GApplication çıkmaya hazırlanıyor ve sıra tersine dönerse uygulama
+        kendini kapatabiliyor.
+        """
+        app = self.get_application()
+        if app is None:
+            return
+        new = Window(app, self.cli)
+        new.present()
+        if self._prefs is not None:
+            self._prefs.force_close()
+        self.close()
+        # Kullanıcı tercihler penceresindeydi; onu yeni dilde geri aç, yoksa
+        # ayarların ortasında ana pencereye düşmüş olurdu.
+        new._open_preferences()
 
     # --- yardımcılar ---
 
@@ -1253,7 +1668,7 @@ class Window(Adw.ApplicationWindow):
         self._updating = True
         try:
             self.bri_scale.set_value(pct)
-            self.bri_label.set_label("%%%d" % pct)
+            self.bri_label.set_label(_("pct", pct))
         finally:
             self._updating = False
 
@@ -1275,6 +1690,14 @@ class Application(Adw.Application):
         self.cli = cli
 
     def do_activate(self):
+        # Temayı burada uyguluyoruz, __init__'te değil: Adw.StyleManager ancak
+        # libadwaita başlatıldıktan sonra anlamlı ve bunu Adw.Application'ın
+        # startup'ı yapıyor.
+        #
+        # Değeri DOSYADAN okuyoruz, saklanan bir alandan değil: 'activate' çalışan
+        # örneğe de iletiliyor ve saklanan başlangıç değeri oturum içinde yapılan
+        # tema değişikliğini geri alıyordu (bkz. current_theme).
+        apply_theme(current_theme())
         win = self.props.active_window
         if not win:
             win = Window(self, self.cli)
@@ -1282,6 +1705,10 @@ class Application(Adw.Application):
 
 
 def main():
+    conf = read_config()
+    # Dil Cli()'dan ÖNCE: 'rgb bulunamadı' hatası da çevrilen metinlerden biri ve
+    # kullanıcının gördüğü ilk (bazen tek) mesaj olabiliyor.
+    set_language(resolve_language(conf))
     try:
         cli = Cli()
     except CliError as e:
