@@ -14,8 +14,19 @@
 # Sebep: "$(fonksiyon)" alt kabuk açar, oradaki die yalnızca alt kabuğu öldürür ve
 # script doğrulama hatasından sonra bozuk veriyle devam eder. Bu bir kere gerçekten
 # başımıza geldi (parse_color). Global ile die her yerde gerçekten durdurur.
+#
+# Kullanıcıya giden metinler iki dilli: taban İngilizce, üstüne Türkçe biniyor
+# (bkz. msg_init). Kod tanımlayıcıları ve yorumlar Türkçe kalır — çeviri yalnızca
+# çıktı katmanında.
 
 set -uo pipefail
+
+# Dil seçimi bir sonraki satırdan ÖNCE saptanmalı. 'export LC_ALL=C' ayrıştırma
+# doğruluğu için locale'i sabitliyor ve o noktadan sonra LANG'a bakan her kod 'C'
+# görüyor — yani sistem dili Türkçe olan bir makinede arayüz İngilizce açılırdı.
+# Burada yalnızca ham ipucunu saklıyoruz; yorumu resolve_lang yapıyor.
+LOCALE_HINT=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
+readonly LOCALE_HINT
 
 # tr_TR.UTF-8 altında [A-Za-z0-9] gibi aralıklar collation sırası yüzünden beklenenden
 # farklı eşleşiyor — 'gaming' gibi düz ASCII bir profil adı bile reddedilebiliyordu.
@@ -26,18 +37,43 @@ set -uo pipefail
 # `LC_ALL=tr_TR.UTF-8 rgb delete gaming` "geçersiz profil adı" diyordu, çünkü
 # tr_TR collation'da [A-Za-z0-9] aralığından 'i' ve 'I' düşüyor. Etkilenen her şey
 # 'i' harfi içeriyordu: gaming, white, pink, lime, mint, violet, crimson. 'oyun' veya
-# 'red' çalıştığı için hata sinsi ve kısmiydi. Mesajlar script içinde literal (gettext
-# yok), o yüzden LC_ALL=C Türkçe çıktıyı etkilemiyor.
+# 'red' çalıştığı için hata sinsi ve kısmiydi.
+#
+# Mesajlar hâlâ script içinde literal (gettext yok): C locale'i çıktı DİLİNİ değil
+# yalnızca karşılaştırma/biçimlendirme kurallarını etkiliyor. Dil $UI_LANG ile ayrı
+# seçiliyor, o yüzden bu satır iki dilli çıktıyı bozmuyor.
 export LC_ALL=C
 
-readonly VERSION=1.1.0
+readonly VERSION=1.2.0
 readonly PROG=${0##*/}
+# Mesaj katalogundaki metinler printf biçim dizesi olarak kullanılıyor ve içlerinde
+# program adı geçiyor. Script 'r%gb' gibi bir adla çağrılırsa ham $PROG biçim
+# belirteci sanılırdı; bir kez kaçırıp katalogda bunu kullanıyoruz.
+readonly PROG_FMT=${PROG//%/%%}
 readonly LED=${RGB_LED:-/sys/class/leds/rgb:kbd_backlight}
 readonly STATE_DIR=${RGB_STATE_DIR:-/var/lib/rgb}
 readonly PROFILE_DIR="$STATE_DIR/profiles"
 readonly STATE_FILE="$STATE_DIR/color"
 readonly UPOWER_PATH=/org/freedesktop/UPower/KbdBacklight
 readonly COLUMNS_PER_ROW=5
+
+# Kullanıcı tercihleri (dil, arayüz teması) burada. /var/lib/rgb DEĞİL: orası
+# makine durumu ve root'a ait, burası kullanıcıya ait. rgb-gui aynı dosyayı okuyup
+# yazıyor, böylece terminalde ve arayüzde tek bir dil seçimi geçerli oluyor.
+# HOME systemd altında tanımsız olabilir; ${HOME:-} olmadan 'set -u' burada
+# ölürdü — ve öldüğü yer boot olurdu, yani renk geri yüklenmez, kullanıcı yalnızca
+# klavyenin beyaz açıldığını görür.
+#
+# rgb-restore/rgb-resume 'ProtectHome=yes' ile koşuyor, yani bu dosyaya hiç
+# erişemiyorlar. Buradaki yorum bir zamanlar bundan "journal mesajları hep
+# İngilizce" sonucunu çıkarıyordu; yanlıştı. Zincirin dördüncü adımı sistem
+# locale'i ve systemd /etc/locale.conf'taki LANG'ı sistem servislerine geçiriyor,
+# dolayısıyla journal sistem dilinde basıyor. Boot günlüğü "renk geri yüklendi"
+# derken yorum "hep İngilizce" diyordu. Doğru ifade: root servisleri KULLANICI
+# tercihini görmez, sistem dilini görür. Bilerek böyle — dil bir kullanıcı
+# tercihi ve ProtectHome'u bir çeviri için gevşetmeye değmez.
+readonly CONFIG_DIR=${RGB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/rgb}
+readonly CONFIG_FILE="$CONFIG_DIR/config"
 
 # Arayüz (rgb-gui) renk çarkını sürüklerken saniyede ~15 kez renk uygular. Her ara
 # adımı /var/lib/rgb/color'a yazmak hem gereksiz disk trafiği hem de yarıda bırakılan
@@ -69,28 +105,237 @@ CUR_BRI=''
 HEX=''
 PCT=''
 JSON_STR=''
+CONF_VAL=''
+MSG_OUT=''
+UI_LANG=en
 
-die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
-warn() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+# --- yapılandırma ve dil -----------------------------------------------------
+
+# $CONFIG_FILE içinden 'anahtar=değer' okur -> $CONF_VAL (yoksa boş).
+# Aynı anahtar birden çok kez varsa sonuncusu kazanır — dosyayı elle düzenleyen
+# kullanıcı genelde eskisini silmeden alta yenisini ekliyor.
+#
+# Dosya yoksa hata değil: yapılandırma isteğe bağlı ve ilk çalıştırmada hiç yok.
+config_get() {
+	local key=$1 line k v
+	CONF_VAL=''
+	[[ -f $CONFIG_FILE && -r $CONFIG_FILE ]] || return 0
+	# '|| [[ -n $line ]]': dosyanın son satırında newline yoksa read 1 döner ama
+	# satırı okumuştur. Profillerde tam olarak bu durum bir hataya yol açmıştı.
+	while IFS= read -r line || [[ -n $line ]]; do
+		[[ $line == '#'* || $line != *=* ]] && continue
+		k=${line%%=*}
+		v=${line#*=}
+		# Baştaki/sondaki boşlukları kırp: elle yazılan 'lang = tr' de çalışsın.
+		k=${k#"${k%%[![:space:]]*}"}; k=${k%"${k##*[![:space:]]}"}
+		v=${v#"${v%%[![:space:]]*}"}; v=${v%"${v##*[![:space:]]}"}
+		[[ $k == "$key" ]] && CONF_VAL=$v
+	# Yönlendirme sırası: stderr önce susturulmalı. Tersi olursa dosyayı açma
+	# hatası '2>/dev/null' devreye girmeden basılıyor — betiğin her yerindeki
+	# aynı tuzak (bkz. write_attr).
+	done 2>/dev/null <"$CONFIG_FILE"
+	return 0
+}
+
+# -> $UI_LANG. Öncelik: RGB_LANG > yapılandırma > sistem locale > en.
+#
+# Tanınmayan bir değerde susup İngilizce'ye düşüyoruz. Alternatif (hata verip
+# çıkmak) 'rgb restore'u boot'ta LANG bozuk diye öldürebilirdi: dil bir tercih,
+# aracın işlevi ona bağlı değil.
+resolve_lang() {
+	local want=${RGB_LANG:-}
+	if [[ -z $want ]]; then
+		config_get lang
+		want=$CONF_VAL
+	fi
+	# 'auto' = açıkça "sistemi izle". Boş değerle aynı anlama geliyor ama arayüzdeki
+	# "Sistem dili" seçeneğinin dosyada bir karşılığı olması gerekiyor; yoksa seçimi
+	# kaydetmek anahtarı silmek demek olurdu ve "kaydedilmedi" gibi görünürdü.
+	[[ -z $want || $want == auto ]] && want=$LOCALE_HINT
+	# Değerler tırnaklı: tırnaksız 'UI_LANG=tr' shellcheck'e 'tr' komutunun
+	# çıktısını atamak istediğin bir yazım hatası gibi görünüyor (SC2209).
+	# Burada dil kodu, komut değil.
+	case $want in
+		tr|tr_*|tr.*) UI_LANG='tr' ;;
+		*)            UI_LANG='en' ;;
+	esac
+}
+
+# Katalog: önce İngilizce taban, sonra Türkçe üstüne. Eksik bir Türkçe anahtar
+# çeviriyi bozmuyor, yalnızca o satırı İngilizce bırakıyor — tests/run.sh iki
+# katalogun anahtar kümesini karşılaştırıp bunu yine de yakalıyor.
+#
+# Değerler printf biçim dizesi. Sırası dile göre değişen argümanlar için '%1$s'
+# biçimi kullanılabilir; bugün gerek olmadı çünkü her mesajda argümanlar aynı
+# sırada geçiyor.
+declare -A MSG=()
+msg_init() {
+	MSG=(
+		[led_missing]=$'LED not found: %s\n  is clevo_wmi loaded?  ->  lsmod | grep clevo_wmi\n  if not               ->  sudo modprobe clevo_wmi'
+		[max_bri_unreadable]='could not read max_brightness: %s'
+		[max_bri_invalid]="invalid max_brightness: '%s'"
+		[multi_index_unreadable]='could not read multi_index: %s'
+		[channel_count]="unexpected channel count: %s ('%s') — 3 expected"
+		[bri_unreadable]='could not read brightness: %s'
+		[bri_invalid]="invalid brightness: '%s'"
+		[write_outside_sysfs]="could not write to '%s' (sudo is only attempted under /sys/class/leds)"
+		[sudo_trying]="no write permission for '%s', trying sudo (permanent fix: sudo ./install.sh)"
+		[write_failed]="could not write to '%s'. Has './install.sh' been run? (the udev rule opens the permissions)"
+		[internal_order_channels]='internal error: order_channels expects 3 channels, got %s'
+		[unknown_channel]="unknown channel name: '%s' (multi_index: %s)"
+		[multi_intensity_unreadable]='could not read multi_intensity: %s'
+		[multi_intensity_count]="multi_intensity holds %s values, %s expected ('%s')"
+		[multi_intensity_invalid]="invalid multi_intensity: '%s' (%s)"
+		[usage_profile]="usage: $PROG_FMT %s <profile-name>"
+		[invalid_profile_name]="invalid profile name: '%s' (must start with a letter/digit, may contain only letters/digits/._-)"
+		[rgb_range]='RGB values must be integers between 0 and 255 (given: %s %s %s)'
+		[color_unparsed]="could not parse color: '%s'. Run '$PROG_FMT list' for the color names."
+		[usage_brightness]="usage: $PROG_FMT brightness <0-100|max|min|+N|-N>"
+		[relative_range]="relative value must be a number between 0 and 100: '%s'"
+		[brightness_range]='brightness must be between 0 and 100 (given: %s)'
+		[brightness_result]='brightness: %s%% (%s/%s)'
+		[state_dir_missing]='state directory missing (%s) — the color will not survive a reboot. Fix: sudo ./install.sh'
+		[state_symlink]='the saved-color file is a symlink (%s) — not written. Delete it and try again.'
+		[state_write_failed]='could not save the color (%s) — it will not survive a reboot'
+		[black_warning]="color is 0 0 0 — the keyboard will look dark regardless of brightness (undo with '$PROG_FMT white')"
+		[color_applied]='color: %s  (%s)'
+		[status_led]='LED         : %s'
+		[status_color]='color       : %s   %s'
+		[status_brightness]='brightness  : %s%%  (%s/%s)%s'
+		[status_off_marker]='   [OFF]'
+		[status_channels]='channels    : %s'
+		[status_modules]='modules     : %s'
+		[modules_none]='NONE — sudo modprobe clevo_wmi'
+		[status_saved]='saved color : %s  (%s)'
+		[status_saved_none]='saved color : none — reverts to white after boot'
+		[list_colors_header]='Colors:'
+		[list_profiles_header]=$'\nProfiles (%s):'
+		[list_profiles_empty]="  (none yet — $PROG_FMT save <name>)"
+		[profile_dir_failed]='could not create the profile directory: %s (has sudo ./install.sh been run?)'
+		[profile_is_symlink]='profile is a symlink: %s (delete it and try again)'
+		[profile_write_failed]='could not write the profile: %s'
+		[profile_saved]="'%s' saved: %s"
+		[profile_missing_hint]="no such profile: %s  (list them with '$PROG_FMT list')"
+		[profile_corrupt]="profile is corrupt: '%s' -> '%s' (expected: R G B [brightness])"
+		[profile_bri_invalid]="invalid brightness in profile: '%s' (%s)"
+		[profile_loaded]="'%s' loaded"
+		[profile_missing]='no such profile: %s'
+		[profile_delete_failed]='could not delete the profile: %s'
+		[profile_deleted]="'%s' deleted"
+		[restore_no_color]='no saved color, skipping'
+		[restore_corrupt]="saved color is corrupt (%s) — expected format: 'R G B'"
+		[restore_done]='color restored: %s %s %s'
+		[extra_arg]="extra argument: '%s' (see '$PROG_FMT help' for the usage)"
+		[status_extra_arg]="extra argument: '%s' (usage: $PROG_FMT status [--json])"
+		[status_unknown_opt]="unknown option: '%s' (usage: $PROG_FMT status [--json])"
+		[restore_unknown_opt]="unknown option: '%s' (usage: $PROG_FMT restore [--wait])"
+		[turned_off]='turned off'
+		[turned_on]='turned on'
+	)
+
+	[[ $UI_LANG == tr ]] || return 0
+
+	MSG+=(
+		[led_missing]=$'LED bulunamadı: %s\n  clevo_wmi yüklü mü?  ->  lsmod | grep clevo_wmi\n  değilse              ->  sudo modprobe clevo_wmi'
+		[max_bri_unreadable]='max_brightness okunamadı: %s'
+		[max_bri_invalid]="max_brightness geçersiz: '%s'"
+		[multi_index_unreadable]='multi_index okunamadı: %s'
+		[channel_count]="beklenmedik kanal sayısı: %s ('%s') — 3 bekleniyordu"
+		[bri_unreadable]='brightness okunamadı: %s'
+		[bri_invalid]="brightness geçersiz: '%s'"
+		[write_outside_sysfs]="'%s' dosyasına yazılamadı (sudo yalnızca /sys/class/leds altında denenir)"
+		[sudo_trying]="'%s' için yazma izni yok, sudo deneniyor (kalıcı çözüm: sudo ./install.sh)"
+		[write_failed]="'%s' dosyasına yazılamadı. './install.sh' çalıştırıldı mı? (udev kuralı izinleri açar)"
+		[internal_order_channels]='iç hata: order_channels 3 kanal bekliyor, %s aldı'
+		[unknown_channel]="bilinmeyen kanal adı: '%s' (multi_index: %s)"
+		[multi_intensity_unreadable]='multi_intensity okunamadı: %s'
+		[multi_intensity_count]="multi_intensity %s değer içeriyor, %s bekleniyordu ('%s')"
+		[multi_intensity_invalid]="multi_intensity geçersiz: '%s' (%s)"
+		[usage_profile]="kullanım: $PROG_FMT %s <profil-adı>"
+		[invalid_profile_name]="geçersiz profil adı: '%s' (harf/rakam ile başlamalı, sadece harf/rakam/._- içerebilir)"
+		[rgb_range]='RGB değerleri 0-255 arası tam sayı olmalı (verilen: %s %s %s)'
+		[color_unparsed]="renk anlaşılamadı: '%s'. '$PROG_FMT list' ile renk adlarına bak."
+		[usage_brightness]="kullanım: $PROG_FMT brightness <0-100|max|min|+N|-N>"
+		[relative_range]="göreli değer 0-100 arası sayı olmalı: '%s'"
+		[brightness_range]='parlaklık 0-100 arası olmalı (verilen: %s)'
+		[brightness_result]='parlaklık: %%%s (%s/%s)'
+		[state_dir_missing]='durum dizini yok (%s) — renk boot'"'"'ta korunmayacak. Çözüm: sudo ./install.sh'
+		[state_symlink]='kayıtlı renk dosyası bir sembolik link (%s) — yazılmadı. Silip tekrar dene.'
+		[state_write_failed]='renk kaydedilemedi (%s) — boot'"'"'ta korunmayacak'
+		[black_warning]="renk 0 0 0 — klavye parlaklıktan bağımsız olarak sönük görünecek ('$PROG_FMT white' ile geri al)"
+		[color_applied]='renk: %s  (%s)'
+		[status_led]='LED         : %s'
+		[status_color]='renk        : %s   %s'
+		[status_brightness]='parlaklık   : %%%s  (%s/%s)%s'
+		[status_off_marker]='   [SÖNÜK]'
+		[status_channels]='kanal sırası: %s'
+		[status_modules]='modüller    : %s'
+		[modules_none]='YOK — sudo modprobe clevo_wmi'
+		[status_saved]='kayıtlı renk: %s  (%s)'
+		[status_saved_none]='kayıtlı renk: yok — boot sonrası beyaza döner'
+		[list_colors_header]='Renkler:'
+		[list_profiles_header]=$'\nProfiller (%s):'
+		[list_profiles_empty]="  (henüz yok — $PROG_FMT save <ad>)"
+		[profile_dir_failed]='profil dizini oluşturulamadı: %s (sudo ./install.sh çalıştırıldı mı?)'
+		[profile_is_symlink]='profil bir sembolik link: %s (silip tekrar dene)'
+		[profile_write_failed]='profil yazılamadı: %s'
+		[profile_saved]="'%s' kaydedildi: %s"
+		[profile_missing_hint]="profil yok: %s  ('$PROG_FMT list' ile bak)"
+		[profile_corrupt]="profil bozuk: '%s' -> '%s' (beklenen: R G B [parlaklık])"
+		[profile_bri_invalid]="profildeki parlaklık geçersiz: '%s' (%s)"
+		[profile_loaded]="'%s' yüklendi"
+		[profile_missing]='profil yok: %s'
+		[profile_delete_failed]='profil silinemedi: %s'
+		[profile_deleted]="'%s' silindi"
+		[restore_no_color]='kayıtlı renk yok, atlanıyor'
+		[restore_corrupt]="kayıtlı renk bozuk (%s) — beklenen biçim: 'R G B'"
+		[restore_done]='renk geri yüklendi: %s %s %s'
+		[extra_arg]="fazladan argüman: '%s' ('$PROG_FMT help' ile kullanımı gör)"
+		[status_extra_arg]="fazladan argüman: '%s' (kullanım: $PROG_FMT status [--json])"
+		[status_unknown_opt]="bilinmeyen seçenek: '%s' (kullanım: $PROG_FMT status [--json])"
+		[restore_unknown_opt]="bilinmeyen seçenek: '%s' (kullanım: $PROG_FMT restore [--wait])"
+		[turned_off]='söndürüldü'
+		[turned_on]='açıldı'
+	)
+}
+
+# Anahtarı biçimlendir -> $MSG_OUT. Bilinmeyen anahtarda die ÇAĞIRAMAYIZ (die
+# kendisi t'yi çağırıyor, sonsuz özyineleme olurdu); doğrudan basıp çıkıyoruz.
+# Sessizce boş string döndürmek çok daha kötü olurdu: hata mesajı kaybolur ve
+# script yine de exit 1 ile ölürdü, yani sebepsiz bir başarısızlık görünürdü.
+t() {
+	local k=$1
+	shift
+	if [[ -z ${MSG[$k]+set} ]]; then
+		printf '%s: internal error: unknown message key %s\n' "$PROG" "$k" >&2
+		exit 1
+	fi
+	# shellcheck disable=SC2059
+	printf -v MSG_OUT "${MSG[$k]}" "$@"
+}
+
+die() { t "$@"; printf '%s: %s\n' "$PROG" "$MSG_OUT" >&2; exit 1; }
+warn() { t "$@"; printf '%s: %s\n' "$PROG" "$MSG_OUT" >&2; }
+say() { t "$@"; printf '%s\n' "$MSG_OUT"; }
 
 # --- sysfs erişimi -----------------------------------------------------------
 
 # LED'i doğrula ve değişmeyen değerleri bir kez oku. Her alt komut bunu çağırır.
 led_init() {
-	[[ -e "$LED/multi_intensity" ]] || die "LED bulunamadı: $LED
-  clevo_wmi yüklü mü?  ->  lsmod | grep clevo_wmi
-  değilse              ->  sudo modprobe clevo_wmi"
+	[[ -e "$LED/multi_intensity" ]] || die led_missing "$LED"
 
-	read -r LED_MAX <"$LED/max_brightness" 2>/dev/null \
-		|| die "max_brightness okunamadı: $LED/max_brightness"
+	{ read -r LED_MAX <"$LED/max_brightness"; } 2>/dev/null \
+		|| die max_bri_unreadable "$LED/max_brightness"
 	# 0 veya boş okunursa pct_of sıfıra bölme yapar; burada yakala.
+	# SC2015: "ikisi birden doğru değilse öl" — istenen bu, die geri dönmüyor.
+	# shellcheck disable=SC2015
 	[[ $LED_MAX =~ ^[0-9]+$ ]] && (( LED_MAX > 0 )) \
-		|| die "max_brightness geçersiz: '$LED_MAX'"
+		|| die max_bri_invalid "$LED_MAX"
 
-	read -r -a LED_IDX <"$LED/multi_index" 2>/dev/null \
-		|| die "multi_index okunamadı: $LED/multi_index"
+	{ read -r -a LED_IDX <"$LED/multi_index"; } 2>/dev/null \
+		|| die multi_index_unreadable "$LED/multi_index"
 	(( ${#LED_IDX[@]} == 3 )) \
-		|| die "beklenmedik kanal sayısı: ${#LED_IDX[@]} ('${LED_IDX[*]}') — 3 bekleniyordu"
+		|| die channel_count "${#LED_IDX[@]}" "${LED_IDX[*]}"
 }
 
 # -> $CUR_BRI. Global, çünkü içinde die var: "$(cur_brightness)" biçiminde çağrılınca
@@ -99,45 +344,53 @@ led_init() {
 # profile parlaklığı eksik "255 0 0 " yazıp "kaydedildi" diyordu. Tam olarak dosyanın
 # başındaki kuralın önlemek için var olduğu hata.
 cur_brightness() {
-	read -r CUR_BRI <"$LED/brightness" 2>/dev/null \
-		|| die "brightness okunamadı: $LED/brightness"
-	[[ $CUR_BRI =~ ^[0-9]+$ ]] || die "brightness geçersiz: '$CUR_BRI'"
+	{ read -r CUR_BRI <"$LED/brightness"; } 2>/dev/null \
+		|| die bri_unreadable "$LED/brightness"
+	[[ $CUR_BRI =~ ^[0-9]+$ ]] || die bri_invalid "$CUR_BRI"
 }
 
 # udev kuralı brightness/multi_intensity dosyalarını video grubuna açar, o yüzden
 # normal koşulda root gerekmez. Kural henüz uygulanmadıysa sudo'ya düşeriz.
+#
+# Dosyaya dokunan her yerde yönlendirme küme parantezi içinde. Bash yönlendirmeleri
+# soldan sağa işliyor: '>"$file" 2>/dev/null' yazınca dosyayı açma hatası 2>/dev/null
+# devreye girmeden basılıyor ve kullanıcı önce ham 'line NN: ... Permission denied',
+# sonra bizim mesajımızı görüyor. Küme parantezi hatayı da kapsıyor.
 write_attr() {
 	local file=$1 value=$2
-	printf '%s\n' "$value" >"$file" 2>/dev/null && return 0
+	{ printf '%s\n' "$value" >"$file"; } 2>/dev/null && return 0
 
 	# $LED (dolayısıyla $file) RGB_LED ile dışarıdan verilebiliyor — test için gerekli.
 	# Ama sudo'ya geçen yolu kısıtlamazsak "RGB_LED=/sahte/dizin rgb red" root olarak
 	# keyfi bir dosyayı 'tee' ile ezebilirdi. Sudo yolunda yalnızca gerçek sysfs LED'i
 	# kabul ediyoruz; sahte dizinlerde zaten sudo gerekmez.
 	if [[ $file != /sys/class/leds/* ]]; then
-		die "'$file' dosyasına yazılamadı (sudo yalnızca /sys/class/leds altında denenir)"
+		die write_outside_sysfs "$file"
 	fi
 
 	# Yalnızca etkileşimli kabukta sudo dene: systemd altında (restore/resume) tty yok,
 	# orada sudo ya asılır ya da anlamsız bir hata verir. Ayrıca sudo'nun neden
 	# şifre istediğini söylemeden istememesi için önce uyarıyoruz.
 	if [[ -t 0 ]] && command -v sudo >/dev/null 2>&1; then
-		warn "'$file' için yazma izni yok, sudo deneniyor (kalıcı çözüm: sudo ./install.sh)"
+		warn sudo_trying "$file"
 		printf '%s\n' "$value" | sudo tee "$file" >/dev/null && return 0
 	fi
-	die "'$file' dosyasına yazılamadı. './install.sh' çalıştırıldı mı? (udev kuralı izinleri açar)"
+	die write_failed "$file"
 }
 
 # "r g b" mantıksal sırayı sysfs'in beklediği sıraya çevirir -> $ORDERED
 order_channels() {
-	(( $# == 3 )) || die "iç hata: order_channels 3 kanal bekliyor, $# aldı"
-	local r=$1 g=$2 b=$3 out=() ch
+	(( $# == 3 )) || die internal_order_channels "$#"
+	# 10# normalizasyonu burada: '08' gibi baştan sıfırlı bir değer profil/durum
+	# dosyasından gelebiliyor ve sekizlik sanılıyor. parse_color yolu zaten
+	# normalize ediyordu, dosyadan okunan yol etmiyordu — asimetri buradaydı.
+	local r=$((10#$1)) g=$((10#$2)) b=$((10#$3)) out=() ch
 	for ch in "${LED_IDX[@]}"; do
 		case $ch in
 			red)   out+=("$r") ;;
 			green) out+=("$g") ;;
 			blue)  out+=("$b") ;;
-			*)     die "bilinmeyen kanal adı: '$ch' (multi_index: ${LED_IDX[*]})" ;;
+			*)     die unknown_channel "$ch" "${LED_IDX[*]}" ;;
 		esac
 	done
 	ORDERED="${out[*]}"
@@ -146,22 +399,35 @@ order_channels() {
 # sysfs sırasındaki değerleri mantıksal "r g b" sırasına çevirir -> $CUR_RGB
 read_color() {
 	local vals r=0 g=0 b=0 i
-	read -r -a vals <"$LED/multi_intensity" 2>/dev/null \
-		|| die "multi_intensity okunamadı: $LED/multi_intensity"
+	{ read -r -a vals <"$LED/multi_intensity"; } 2>/dev/null \
+		|| die multi_intensity_unreadable "$LED/multi_intensity"
 	for i in "${!LED_IDX[@]}"; do
 		case ${LED_IDX[i]} in
 			red)   r=${vals[i]:-0} ;;
 			green) g=${vals[i]:-0} ;;
 			blue)  b=${vals[i]:-0} ;;
+			# order_channels bilinmeyen kanalda ölüyordu ama okuma yolunda '*)' yoktu:
+			# multi_index 'red green mavi' iken 'rgb status' uydurma bir renk basıp
+			# rc=0 dönüyordu ('11 22 33' -> '11 22 0') ve 'rgb save' o uydurmayı
+			# profile yazıyordu. Yazma yolu doğru davranırken okuma yolunun sessiz
+			# kalması en kötü bileşim.
+			*) die unknown_channel "${LED_IDX[i]}" "${LED_IDX[*]}" ;;
 		esac
 	done
+	# Kanal sayısı multi_index ile uyuşmuyorsa da sessizce 0 dolduruluyordu.
+	(( ${#vals[@]} == ${#LED_IDX[@]} )) \
+		|| die multi_intensity_count "${#vals[@]}" "${#LED_IDX[@]}" "${vals[*]}"
 	# Betiğin her yerinde "doğrulanmadan ileri geçirme" kuralı var; burası tek istisnaydı.
 	# CUR_RGB doğrudan JSON'a `"rgb":[%s]` diye giriyor. RGB_LED sahte bir dizini
 	# gösterirse `1],"pwn":[9 2 3` gibi bir multi_intensity içeriği geçerli ama uydurma
 	# alanlar taşıyan bir JSON üretiyordu.
 	valid_rgb_triplet "$r" "$g" "$b" \
-		|| die "multi_intensity geçersiz: '$r $g $b' ($LED/multi_intensity)"
-	CUR_RGB="$r $g $b"
+		|| die multi_intensity_invalid "$r $g $b" "$LED/multi_intensity"
+	# Baştaki sıfırları burada da temizle. '08 09 10' okunduğunda CUR_RGB doğrudan
+	# JSON'a `"rgb":[08,09,010]` diye giriyordu — GEÇERSİZ JSON, arayüz hata
+	# sayfasına düşüyordu; ayrıca to_hex '%02x' ile '08'i sekizlik sanıp
+	# 'invalid octal number' basıyordu.
+	printf -v CUR_RGB '%d %d %d' "$((10#$r))" "$((10#$g))" "$((10#$b))"
 }
 
 # --- doğrulama ---------------------------------------------------------------
@@ -187,9 +453,8 @@ valid_brightness_raw() {
 valid_profile_name() { [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; }
 
 require_profile_name() {
-	[[ -n $1 ]] || die "kullanım: $PROG $2 <profil-adı>"
-	valid_profile_name "$1" \
-		|| die "geçersiz profil adı: '$1' (harf/rakam ile başlamalı, sadece harf/rakam/._- içerebilir)"
+	[[ -n $1 ]] || die usage_profile "$2"
+	valid_profile_name "$1" || die invalid_profile_name "$1"
 }
 
 # --- ayrıştırma --------------------------------------------------------------
@@ -220,14 +485,13 @@ parse_color() {
 
 	# üç sayı
 	if [[ -n $a && -n $b && -n $c ]]; then
-		valid_rgb_triplet "$a" "$b" "$c" \
-			|| die "RGB değerleri 0-255 arası tam sayı olmalı (verilen: $a $b $c)"
+		valid_rgb_triplet "$a" "$b" "$c" || die rgb_range "$a" "$b" "$c"
 		# printf "10#255" biçimini anlamaz; taban dönüşümü aritmetikte yapılmalı
 		# (baştaki sıfırlar sekizlik sanılmasın diye 10# şart: "08" gibi girdiler).
 		printf -v PARSED '%d %d %d' "$((10#$a))" "$((10#$b))" "$((10#$c))"; return 0
 	fi
 
-	die "renk anlaşılamadı: '$a${b:+ $b}${c:+ $c}'. '$PROG list' ile renk adlarına bak."
+	die color_unparsed "$a${b:+ $b}${c:+ $c}"
 }
 
 # -> $HEX / -> $PCT. Bunlarda die yok ama yine de global: "$(...)" her çağrıda bir alt
@@ -240,7 +504,11 @@ pct_of() { PCT=$(( ($1 * 100 + LED_MAX / 2) / LED_MAX )); }
 # --- eylemler ----------------------------------------------------------------
 
 set_brightness_raw() {
-	local raw=$1
+	# 10# şart. valid_brightness_raw '08'i kabul ediyor (kendisi 10# kullanıyor) ama
+	# buradaki aritmetik ham belirteci alıyordu: '255 0 0 08' profili iki ham bash
+	# hatası veriyor ("value too great for base") ve kırpmanın İKİ satırı da
+	# atlanıyordu — yani doğrulamadan geçen değer kırpılmadan sysfs'e gidiyordu.
+	local raw=$((10#$1))
 	(( raw < 0 )) && raw=0
 	(( raw > LED_MAX )) && raw=$LED_MAX
 
@@ -257,13 +525,21 @@ set_brightness_raw() {
 # "80" -> yüzde, "max"/"min"/"off", "+10"/"-10" -> göreli yüzde
 set_brightness() {
 	local arg=${1-} raw pct delta
-	[[ -n $arg ]] || die "kullanım: $PROG brightness <0-100|max|min|+N|-N>"
+	[[ -n $arg ]] || die usage_brightness
 
 	case $arg in
 		max)     raw=$LED_MAX ;;
 		min|off) raw=0 ;;
 		+*|-*)
-			[[ ${arg:1} =~ ^[0-9]{1,3}$ ]] || die "göreli değer 0-100 arası sayı olmalı: '$arg'"
+			# A && B || die burada bilerek: okunuşu "ikisi birden doğru değilse öl".
+			# SC2015 "A doğruyken de C çalışabilir" diye uyarıyor — istenen tam
+			# olarak o (desen tutup değer 100'ü aşarsa ölmeli) ve die geri
+			# dönmediği için devam eden bir dal yok.
+			# (Gerekçe satırları "# shellcheck" diye BAŞLAYAMAZ; öyle her yorum
+			#  direktif sanılıp SC1073 ile ayrıştırma hatası veriyor.)
+			# shellcheck disable=SC2015
+			[[ ${arg:1} =~ ^[0-9]{1,3}$ ]] && (( 10#${arg:1} <= 100 )) \
+				|| die relative_range "$arg"
 			# 10# burada da şart. Doğrulama "+08"i kabul ediyor ama aritmetik bağlamda
 			# 08 sekizlik sanılıp "değer taban için fazla büyük" hatası veriyordu —
 			# yani 'rgb brightness 08' çalışırken 'rgb brightness +08' ölüyordu.
@@ -277,15 +553,19 @@ set_brightness() {
 			raw=$(( pct * LED_MAX / 100 ))
 			;;
 		*)
+			# Gerekçe yukarıdaki daldakiyle aynı. Direktif satırına açıklama
+			# eklenemiyor: SC1125 ile "geçersiz key=value" deyip direktifin
+			# geri kalanını yok sayıyor, yani susturma sessizce etkisiz kalırdı.
+			# shellcheck disable=SC2015
 			[[ $arg =~ ^[0-9]{1,3}$ ]] && (( 10#$arg <= 100 )) \
-				|| die "parlaklık 0-100 arası olmalı (verilen: $arg)"
+				|| die brightness_range "$arg"
 			raw=$(( 10#$arg * LED_MAX / 100 ))
 			;;
 	esac
 
 	set_brightness_raw "$raw"
 	pct_of "$raw"
-	printf 'parlaklık: %%%d (%d/%d)\n' "$PCT" "$raw" "$LED_MAX"
+	say brightness_result "$PCT" "$raw" "$LED_MAX"
 }
 
 # Rengi kalıcı kıl. Sessizce başarısız olmamalı: dosya yazılamazsa kullanıcı rengin
@@ -293,7 +573,7 @@ set_brightness() {
 save_state() {
 	[[ $NO_SAVE == 1 ]] && return 0
 	if [[ ! -d $STATE_DIR ]]; then
-		warn "durum dizini yok ($STATE_DIR) — renk boot'ta korunmayacak. Çözüm: sudo ./install.sh"
+		warn state_dir_missing "$STATE_DIR"
 		return 0
 	fi
 	# '>' sembolik linki takip eder ve link sarkıyorsa hedefi OLUŞTURUR. cmd_save'de
@@ -303,7 +583,7 @@ save_state() {
 	# linkte hedef oluşturuldu ve aşağıdaki chmod onu 0664 yaptı — yani koruma
 	# eksikliği yeni chmod ile birlikte daha da kötüleşiyordu.
 	if [[ -L $STATE_FILE ]]; then
-		warn "kayıtlı renk dosyası bir sembolik link ($STATE_FILE) — yazılmadı. Silip tekrar dene."
+		warn state_symlink "$STATE_FILE"
 		return 0
 	fi
 	local existed=1
@@ -311,9 +591,9 @@ save_state() {
 	# Yönlendirme küme parantezi içinde: bash yönlendirmeleri soldan sağa işlediği
 	# için '>"$STATE_FILE" 2>/dev/null' biçiminde hata mesajı 2>/dev/null henüz
 	# devreye girmeden basılıyordu. Kullanıcı önce ham 'line 301: ... Permission
-	# denied', sonra bizim Türkçe uyarımızı görüyordu.
+	# denied', sonra bizim uyarımızı görüyordu.
 	{ printf '%s\n' "$1" >"$STATE_FILE"; } 2>/dev/null \
-		|| warn "renk kaydedilemedi ($STATE_FILE) — boot'ta korunmayacak"
+		|| warn state_write_failed "$STATE_FILE"
 	# Dosyayı bu çağrı oluşturduysa gruba da yazma ver. Aksi halde tek bir
 	# 'sudo rgb kırmızı' dosyayı root:root 0644 bırakıyor ve normal kullanıcı bir
 	# daha hiç renk kaydedemiyor. Dizin setgid olduğu için grup zaten 'video';
@@ -324,7 +604,20 @@ save_state() {
 }
 
 apply_color() {
-	local rgb=$1 auto_on=${2:-1}
+	local rgb=$1 auto_on=${2:-1} r g b
+
+	# Baştaki sıfırları burada, tek girişte temizle. Normalizasyon eskiden yalnızca
+	# order_channels'daydı, yani SADECE sysfs'e giden değer düzeliyordu; to_hex ve
+	# save_state ham dizeyi alıyordu. Elle yazılmış '08 09 10' profilinin ölçülen
+	# sonucu:
+	#   printf: 08: invalid octal number     <- kullanıcıya sızan ham bash hatası
+	#   renk: 08 09 10  (#00000a)            <- hex yanlış, #08090a olmalıydı
+	#   /var/lib/rgb/color -> '08 09 10'     <- hata boot'ta tekrar ediyor
+	# Kaynak burada: apply_color renk yolundaki tek huni, normalizasyon da burada
+	# olmalı. order_channels'daki 10# ikinci savunma olarak duruyor (cmd_restore
+	# oraya doğrudan giriyor).
+	read -r r g b <<<"$rgb"
+	printf -v rgb '%d %d %d' "$((10#${r:-0}))" "$((10#${g:-0}))" "$((10#${b:-0}))"
 
 	# Önizleme hiçbir şeyi kalıcı kılmamalı — ama otomatik açma bu sözü deliyordu:
 	# lamba sönükken çarka dokunmak parlaklığı 255'e çekiyor, bunu UPower duyuruyor,
@@ -352,12 +645,11 @@ apply_color() {
 	save_state "$rgb"
 
 	# Kalıcı kaydedildiği için reboot da kurtarmıyor — sessiz kalmıyoruz.
-	[[ $rgb == "0 0 0" ]] \
-		&& warn "renk 0 0 0 — klavye parlaklıktan bağımsız olarak sönük görünecek ('$PROG white' ile geri al)"
+	[[ $rgb == "0 0 0" ]] && warn black_warning
 
 	# shellcheck disable=SC2086
 	to_hex $rgb
-	printf 'renk: %s  (%s)\n' "$rgb" "$HEX"
+	say color_applied "$rgb" "$HEX"
 }
 
 # -> $MODULES (boşlukla ayrılmış, yüklü olanlar).
@@ -380,6 +672,7 @@ modules_loaded() {
 state_file_ok() { [[ -f $STATE_FILE && ! -L $STATE_FILE ]]; }
 
 cmd_status() {
+	local mods off_marker=''
 	read_color
 	cur_brightness
 	pct_of "$CUR_BRI"
@@ -387,16 +680,21 @@ cmd_status() {
 	# shellcheck disable=SC2086
 	to_hex $CUR_RGB
 
-	printf 'LED         : %s\n' "$LED"
-	printf 'renk        : %s   %s\n' "$CUR_RGB" "$HEX"
-	printf 'parlaklık   : %%%d  (%d/%d)%s\n' "$PCT" "$CUR_BRI" "$LED_MAX" \
-		"$( (( CUR_BRI == 0 )) && printf '   [SÖNÜK]' )"
-	printf 'kanal sırası: %s\n' "${LED_IDX[*]}"
-	printf 'modüller    : %s\n' "${MODULES:-YOK — sudo modprobe clevo_wmi}"
+	# Metin parçalarını önce çözüp değişkene alıyoruz: $MSG_OUT tek global ve
+	# 'say' onu her çağrıda eziyor, yani doğrudan iç içe kullanılamaz.
+	if (( CUR_BRI == 0 )); then t status_off_marker; off_marker=$MSG_OUT; fi
+	mods=$MODULES
+	if [[ -z $mods ]]; then t modules_none; mods=$MSG_OUT; fi
+
+	say status_led "$LED"
+	say status_color "$CUR_RGB" "$HEX"
+	say status_brightness "$PCT" "$CUR_BRI" "$LED_MAX" "$off_marker"
+	say status_channels "${LED_IDX[*]}"
+	say status_modules "$mods"
 	if state_file_ok; then
-		printf 'kayıtlı renk: %s  (%s)\n' "$(<"$STATE_FILE")" "$STATE_FILE"
+		say status_saved "$(<"$STATE_FILE")" "$STATE_FILE"
 	else
-		printf 'kayıtlı renk: yok — boot sonrası beyaza döner\n'
+		say status_saved_none
 	fi
 }
 
@@ -404,8 +702,13 @@ cmd_status() {
 # Kontrol karakterleri şart değil gibi görünüyordu ama $LED, RGB_LED ile dışarıdan
 # geliyor: içinde newline olan bir yol JSON'u geçersiz kılıp arayüzü anlamsız bir
 # ayrıştırma hatasıyla hata sayfasına düşürüyordu.
+# Biriktirme değişkeni 'out' değil 'esc': order_channels 'out'u dizi olarak
+# tanımlıyor. Bash'te ikisi de local, çakışma yok — ama shellcheck'in tip
+# analizi fonksiyon kapsamına bakmıyor ve buradaki her 'out+=' satırına
+# "diziye string ekliyorsun" (SC2179) diyordu. Aynı dosyada aynı ada iki tip
+# vermek insanı da yanıltır; ad ayrımı ikisini birden çözüyor.
 json_escape() {
-	local s=$1 out='' i c
+	local s=$1 esc='' i c
 	s=${s//\\/\\\\}
 	s=${s//\"/\\\"}
 	# Normal durumda kontrol karakteri yok; karakter karakter dolaşmadan çık.
@@ -416,19 +719,22 @@ json_escape() {
 	for (( i = 0; i < ${#s}; i++ )); do
 		c=${s:i:1}
 		case $c in
-			$'\n') out+='\n' ;;
-			$'\r') out+='\r' ;;
-			$'\t') out+='\t' ;;
-			[$'\x01'-$'\x1f']) printf -v c '\\u%04x' "'$c"; out+=$c ;;
-			*)     out+=$c ;;
+			$'\n') esc+='\n' ;;
+			$'\r') esc+='\r' ;;
+			$'\t') esc+='\t' ;;
+			[$'\x01'-$'\x1f']) printf -v c '\\u%04x' "'$c"; esc+=$c ;;
+			*)     esc+=$c ;;
 		esac
 	done
-	JSON_STR=$out
+	JSON_STR=$esc
 }
 
-# Arayüz için makine okunur durum. Türkçe 'status' çıktısını arayüzde regex'le
+# Arayüz için makine okunur durum. İnsan 'status' çıktısını arayüzde regex'le
 # ayrıştırmak, kullanıcıya giden metni farkında olmadan bir API'ye çevirirdi:
-# bir kelimeyi değiştirdiğin anda arayüz sessizce bozulurdu.
+# bir kelimeyi değiştirdiğin anda arayüz sessizce bozulurdu. Çıktı iki dilli
+# olduktan sonra bu ikinci bir sebep kazandı — dili değiştirmek arayüzü bozardı.
+#
+# 'lang' alanı arayüz için: kendi diliyle CLI'ın dilinin ayrışmadığını doğrular.
 cmd_status_json() {
 	local sep m f name vals
 	local ch_json='' mods_json='' profiles_json='' saved_json=null
@@ -454,7 +760,7 @@ cmd_status_json() {
 		# geçerli bir profil sessizce kayboluyordu. Dönüş kodunu yok sayıp içeriğe
 		# bakıyoruz. 'vals=()' şart — read başarısızsa önceki turdan kalan değerler
 		# yeni profile ait sanılırdı.
-		vals=(); read -r -a vals <"$STATE_FILE" || true
+		vals=(); { read -r -a vals <"$STATE_FILE"; } 2>/dev/null || true
 		# 10# şart: "08" gibi bir değer JSON'a olduğu gibi yazılırsa geçersiz sayı olur
 		# (ve bash onu sekizlik sanar). Aynısı profillerde de geçerli.
 		if valid_rgb_triplet "${vals[0]:-}" "${vals[1]:-}" "${vals[2]:-}"; then
@@ -473,7 +779,7 @@ cmd_status_json() {
 			# JSON'a koyduğumuz her ad arayüzden geri 'rgb load' argümanı olarak
 			# dönecek. Elle oluşturulmuş kural dışı bir dosya adını hiç göstermiyoruz.
 			valid_profile_name "$name" || continue
-			vals=(); read -r -a vals <"$f" || true
+			vals=(); { read -r -a vals <"$f"; } 2>/dev/null || true
 
 			json_escape "$name"
 			profiles_json+="$sep{\"name\":\"$JSON_STR\""
@@ -500,17 +806,17 @@ cmd_status_json() {
 	json_escape "$LED"
 	# shellcheck disable=SC2086
 	to_hex $CUR_RGB
-	printf '{"version":"%s","led":"%s","rgb":[%s],"hex":"%s","brightness":{"raw":%d,"max":%d,"pct":%d},"channels":[%s],"saved":%s,"modules":[%s],"profiles":[%s]}\n' \
-		"$VERSION" "$JSON_STR" "${CUR_RGB// /,}" "$HEX" \
+	printf '{"version":"%s","lang":"%s","led":"%s","rgb":[%s],"hex":"%s","brightness":{"raw":%d,"max":%d,"pct":%d},"channels":[%s],"saved":%s,"modules":[%s],"profiles":[%s]}\n' \
+		"$VERSION" "$UI_LANG" "$JSON_STR" "${CUR_RGB// /,}" "$HEX" \
 		"$CUR_BRI" "$LED_MAX" "$PCT" \
 		"$ch_json" "$saved_json" "$mods_json" "$profiles_json"
 }
 
 cmd_list() {
-	local names=() vals=() n i=0 f
+	local names=() vals=() n i=0 f k
 	mapfile -t names < <(printf '%s\n' "${!COLORS[@]}" | sort)
 
-	printf 'Renkler:\n'
+	say list_colors_header
 	for n in "${names[@]}"; do
 		printf '  %-10s' "$n"
 		i=$(( i + 1 ))
@@ -519,7 +825,7 @@ cmd_list() {
 	done
 	if (( i % COLUMNS_PER_ROW != 0 )); then printf '\n'; fi
 
-	printf '\nProfiller (%s):\n' "$PROFILE_DIR"
+	say list_profiles_header "$PROFILE_DIR"
 	if compgen -G "$PROFILE_DIR/*" >/dev/null 2>&1; then
 		for f in "$PROFILE_DIR"/*; do
 			# Aynı süzgeç 'status --json' ile birebir aynı olmalı: eskiden 'rgb list'
@@ -528,11 +834,19 @@ cmd_list() {
 			[[ -f $f && ! -L $f ]] || continue
 			valid_profile_name "${f##*/}" || continue
 			# 'head' yerine read: profil başına bir fork ediyordu.
-			vals=(); read -r -a vals <"$f" || true
+			vals=(); { read -r -a vals <"$f"; } 2>/dev/null || true
+			# Baştaki sıfırları burada da düşür. Aynı gerekçe cmd_restore'da yazılı:
+			# '08 09 10' profili listede öyle görünürken 'rgb load' ve
+			# 'status --json' '8 9 10' diyordu — aynı profilin üç ayrı yüzü.
+			# Sayı olmayan alan olduğu gibi kalır: bozuk profili listede gizlemek
+			# yerine göstermek bilinçli bir karar (bkz. ARCHITECTURE.md §7).
+			for k in "${!vals[@]}"; do
+				[[ ${vals[k]} =~ ^[0-9]+$ ]] && vals[k]=$(( 10#${vals[k]} ))
+			done
 			printf '  %-14s %s\n' "${f##*/}" "${vals[*]}"
 		done
 	else
-		printf '  (henüz yok — %s save <ad>)\n' "$PROG"
+		say list_profiles_empty
 	fi
 	return 0
 }
@@ -540,57 +854,55 @@ cmd_list() {
 cmd_save() {
 	local name=${1-}
 	require_profile_name "$name" save
-	mkdir -p "$PROFILE_DIR" 2>/dev/null \
-		|| die "profil dizini oluşturulamadı: $PROFILE_DIR (sudo ./install.sh çalıştırıldı mı?)"
+	mkdir -p "$PROFILE_DIR" 2>/dev/null || die profile_dir_failed "$PROFILE_DIR"
 	# '>' sembolik linki takip eder. Profil dizini 'video' grubuna yazılabilir olduğu
 	# için, oraya konan bir link 'rgb save' ile hedef dosyayı truncate ettirebiliyordu.
-	[[ ! -L $PROFILE_DIR/$name ]] \
-		|| die "profil bir sembolik link: $PROFILE_DIR/$name (silip tekrar dene)"
+	[[ ! -L $PROFILE_DIR/$name ]] || die profile_is_symlink "$PROFILE_DIR/$name"
 	led_init
 	read_color
 	cur_brightness
 	local existed=1
 	[[ -e $PROFILE_DIR/$name ]] || existed=0
-	printf '%s %s\n' "$CUR_RGB" "$CUR_BRI" >"$PROFILE_DIR/$name" \
-		|| die "profil yazılamadı: $PROFILE_DIR/$name"
+	{ printf '%s %s\n' "$CUR_RGB" "$CUR_BRI" >"$PROFILE_DIR/$name"; } 2>/dev/null \
+		|| die profile_write_failed "$PROFILE_DIR/$name"
 	# save_state'teki sebep: 'sudo rgb save x' ile oluşan profil root:root 0644
 	# kalırsa kullanıcı onu bir daha üzerine kaydedemez.
 	(( existed )) || chmod 0664 "$PROFILE_DIR/$name" 2>/dev/null || true
-	printf "'%s' kaydedildi: %s\n" "$name" "$(<"$PROFILE_DIR/$name")"
+	say profile_saved "$name" "$(<"$PROFILE_DIR/$name")"
 }
 
 cmd_load() {
 	local name=${1-} vals
 	require_profile_name "$name" load
 	[[ -f $PROFILE_DIR/$name && ! -L $PROFILE_DIR/$name && -r $PROFILE_DIR/$name ]] \
-		|| die "profil yok: $name  ('$PROG list' ile bak)"
+		|| die profile_missing_hint "$name"
 	led_init
 
 	# Dönüş kodunu yok say: sondaki newline eksikse 'read -a' 1 döndürüyor ama diziyi
 	# dolduruyor. Eskiden bu "profil okunamadı" hatasına yol açıyordu — elle yazılmış,
 	# tamamen geçerli bir profil yüklenemiyordu.
-	vals=(); read -r -a vals <"$PROFILE_DIR/$name" || true
+	vals=(); { read -r -a vals <"$PROFILE_DIR/$name"; } 2>/dev/null || true
 	# Profil dosyası elle düzenlenmiş olabilir; doğrulamadan sysfs'e geçirmeyelim.
 	# Parlaklık da renkten ÖNCE doğrulanmalı: yoksa renk uygulanıp parlaklıkta
 	# ölünce klavye yarı uygulanmış bir durumda kalıyor.
 	valid_rgb_triplet "${vals[0]:-}" "${vals[1]:-}" "${vals[2]:-}" \
-		|| die "profil bozuk: '$name' -> '${vals[*]}' (beklenen: R G B [parlaklık])"
+		|| die profile_corrupt "$name" "${vals[*]}"
 	if [[ -n ${vals[3]:-} ]]; then
 		valid_brightness_raw "${vals[3]}" \
-			|| die "profildeki parlaklık geçersiz: '${vals[3]}' ($PROFILE_DIR/$name)"
+			|| die profile_bri_invalid "${vals[3]}" "$PROFILE_DIR/$name"
 	fi
 
 	apply_color "${vals[0]} ${vals[1]} ${vals[2]}" 0
 	[[ -n ${vals[3]:-} ]] && set_brightness_raw "${vals[3]}"
-	printf "'%s' yüklendi\n" "$name"
+	say profile_loaded "$name"
 }
 
 cmd_delete() {
 	local name=${1-}
 	require_profile_name "$name" delete
-	[[ -e $PROFILE_DIR/$name ]] || die "profil yok: $name"
-	rm -f -- "$PROFILE_DIR/$name" || die "profil silinemedi: $name"
-	printf "'%s' silindi\n" "$name"
+	[[ -e $PROFILE_DIR/$name ]] || die profile_missing "$name"
+	rm -f -- "$PROFILE_DIR/$name" 2>/dev/null || die profile_delete_failed "$name"
+	say profile_deleted "$name"
 }
 
 # Boot ve uyku sonrası systemd tarafından çağrılır. Sadece rengi geri yükler:
@@ -604,22 +916,23 @@ cmd_restore() {
 		done
 	fi
 	led_init
-	state_file_ok && [[ -r $STATE_FILE ]] \
-		|| { printf 'kayıtlı renk yok, atlanıyor\n'; return 0; }
+	state_file_ok && [[ -r $STATE_FILE ]] || { say restore_no_color; return 0; }
 
 	local vals=()
-	read -r -a vals <"$STATE_FILE" || true
+	{ read -r -a vals <"$STATE_FILE"; } 2>/dev/null || true
 	# Dosya içeriğini hata mesajına gömmüyoruz. Bu servis root olarak çalışıyor ve
 	# stderr'i journal'a gidiyor; $STATE_FILE bir sembolik link olsaydı (yukarıdaki
 	# kontrol artık engelliyor) keyfi bir dosyanın içeriği journal'a düşerdi.
 	# Savunmayı iki katmanlı tutuyoruz: link'i de engelle, içeriği de basma.
 	valid_rgb_triplet "${vals[0]:-}" "${vals[1]:-}" "${vals[2]:-}" \
-		|| die "kayıtlı renk bozuk ($STATE_FILE) — beklenen biçim: 'R G B'"
+		|| die restore_corrupt "$STATE_FILE"
 
 	# Yalnızca ilk üçünü geçir: durum dosyasında fazladan alan olsa bile bozulmasın.
 	order_channels "${vals[0]}" "${vals[1]}" "${vals[2]}"
 	write_attr "$LED/multi_intensity" "$ORDERED"
-	printf 'renk geri yüklendi: %s %s %s\n' "${vals[0]}" "${vals[1]}" "${vals[2]}"
+	# Basılan değer de normalize: order_channels sysfs'e '8 9 10' yazarken journal'a
+	# '08 09 10' düşmesi, geri yüklenen rengi arayan birini yanlış yere bakmaya iter.
+	say restore_done "$((10#${vals[0]}))" "$((10#${vals[1]}))" "$((10#${vals[2]}))"
 }
 
 # Tam doygun renk çemberinden rastgele bir nokta -> $PARSED. Üç kanalı bağımsız
@@ -642,7 +955,64 @@ random_vivid() {
 	esac
 }
 
-usage() {
+# Yardım metni katalogda değil, iki ayrı heredoc. 40 satırlık bir metni anahtar
+# anahtar bölmek onu okunmaz ve hizası bozulmaya açık hale getirirdi; burada iki
+# sürümü yan yana görmek, birini güncelleyip diğerini unutmayı da zorlaştırıyor.
+usage_en() {
+	cat <<EOF
+$PROG — keyboard RGB control (Monster Abra A5 V17.3 / Tongfang GM5TG0O)
+
+COLOR
+  $PROG red|blue|orange|...     named color (all of them: '$PROG list')
+  $PROG 255 120 30             raw RGB, each channel 0-255
+  $PROG ff7b1e | '#ff7b1e'     6-digit hex
+  $PROG '#f70'                 3-digit short hex ('#' required)
+  $PROG random                 random vivid color
+
+BRIGHTNESS  (in sync with the GNOME slider — via UPower D-Bus)
+  $PROG on | off               full on / off
+  $PROG brightness 80          percent
+  $PROG brightness max|min
+  $PROG brightness +10 | -10   relative
+
+PROFILE
+  $PROG save gaming            save the current color + brightness
+  $PROG load gaming
+  $PROG delete gaming
+  $PROG list                   show colors and profiles
+
+OTHER
+  $PROG status                 (same as running with no arguments)
+  $PROG status --json          machine-readable state + profiles (used by rgb-gui)
+  $PROG restore [--wait]       apply the saved color (used by systemd)
+  $PROG help | -h | --help     this help
+  $PROG --version | -V         version ($VERSION)
+
+SHORTHANDS
+  $PROG ls = list      $PROG bri = brightness      $PROG rm = delete
+
+LANGUAGE
+  Output language: English by default, Turkish when the system locale is Turkish.
+  Override it in $CONFIG_FILE:
+
+      lang=en        # or: tr, auto (follow the system locale)
+
+  RGB_LANG=tr $PROG status     one-off override, wins over the file.
+  rgb-gui writes the same file, so both speak the same language.
+
+ENVIRONMENT
+  RGB_NO_SAVE=1                apply the color but do not write /var/lib/rgb/color.
+                               Meant for the GUI's live preview; apply the color you
+                               want restored at boot without this variable.
+
+Note: when a color is written while the lamp is off, it is switched on automatically —
+otherwise nothing seems to happen (a color is invisible at brightness=0). Two
+exceptions: '$PROG 0 0 0' does not (there is no visible color in black) and
+RGB_NO_SAVE=1 does not (a preview must not be permanent).
+EOF
+}
+
+usage_tr() {
 	cat <<EOF
 $PROG — klavye RGB kontrolü (Monster Abra A5 V17.3 / Tongfang GM5TG0O)
 
@@ -675,6 +1045,15 @@ DİĞER
 KISALTMALAR
   $PROG ls = list      $PROG bri = brightness      $PROG rm = delete
 
+DİL
+  Çıktı dili: varsayılan İngilizce, sistem dili Türkçe ise Türkçe.
+  $CONFIG_FILE ile değiştirilir:
+
+      lang=tr        # ya da: en, auto (sistem dilini izle)
+
+  RGB_LANG=en $PROG status     tek seferlik, dosyadaki seçimi ezer.
+  rgb-gui aynı dosyayı yazıyor, yani ikisi hep aynı dili konuşuyor.
+
 ORTAM DEĞİŞKENİ
   RGB_NO_SAVE=1                rengi uygula ama /var/lib/rgb/color'a yazma.
                                Arayüzün canlı önizlemesi içindir; boot'ta geri
@@ -686,6 +1065,23 @@ açmaz (siyahta görünecek renk yok) ve RGB_NO_SAVE=1 açmaz (önizleme kalıc�
 EOF
 }
 
+usage() {
+	if [[ $UI_LANG == tr ]]; then usage_tr; else usage_en; fi
+}
+
+# Fazladan argümanı sessizce yutmak yanlış varsayımı gizliyor: 'rgb 255 0 0 50'
+# yazan kullanıcı dördüncü sayıyı parlaklık sanıyor ve hiçbir uyarı almıyordu.
+# 'status' bunu zaten reddediyordu; kural artık her dalda geçerli.
+#
+# 'her dalda' bir süre yalnızca yorumda geçerliydi: 'help' ve '--version' bu
+# denetimin dışında kalmıştı, yani 'rgb help save' kullanıcıya komut başına yardım
+# diye bir şey varmış izlenimi verip genel yardımı basıyor ve rc=0 dönüyordu.
+# Yorumun koddan önde gitmesi bu depoda ayrı bir hata sayılır — yorumlar taşıyıcı.
+check_argc() {
+	local maxn=$1; shift
+	(( $# <= maxn )) || die extra_arg "${*:maxn+1:1}"
+}
+
 main() {
 	local cmd=${1-status}
 	case $cmd in
@@ -693,33 +1089,38 @@ main() {
 			led_init
 			# Fazladan argümanı sessizce yutmuyoruz: 'rgb status --jsonn' yazım
 			# hatasında kullanıcı insan çıktısı alıp neden JSON gelmediğini arıyordu.
-			(( $# <= 2 )) || die "fazladan argüman: '$3' (kullanım: $PROG status [--json])"
+			(( $# <= 2 )) || die status_extra_arg "$3"
 			case ${2-} in
 				'')     cmd_status ;;
 				--json) cmd_status_json ;;
-				*)      die "bilinmeyen seçenek: '$2' (kullanım: $PROG status [--json])" ;;
+				*)      die status_unknown_opt "$2" ;;
 			esac
 			;;
-		help|-h|--help)  usage ;;
-		--version|-V)    printf '%s %s\n' "$PROG" "$VERSION" ;;
-		list|ls)         cmd_list ;;
-		save)            cmd_save "${2-}" ;;
-		load)            cmd_load "${2-}" ;;
-		delete|rm)       cmd_delete "${2-}" ;;
+		help|-h|--help)  check_argc 1 "$@"; usage ;;
+		--version|-V)    check_argc 1 "$@"; printf '%s %s\n' "$PROG" "$VERSION" ;;
+		list|ls)         check_argc 1 "$@"; cmd_list ;;
+		save)            check_argc 2 "$@"; cmd_save "${2-}" ;;
+		load)            check_argc 2 "$@"; cmd_load "${2-}" ;;
+		delete|rm)       check_argc 2 "$@"; cmd_delete "${2-}" ;;
 		restore)
+			check_argc 2 "$@"
 			# '--bekle' gibi bir yazım hatası eskiden sessizce beklemesiz restore'a
 			# düşüyordu; boot yarışında 'LED bulunamadı' ile ölüp iz bırakmıyordu.
 			case ${2-} in
 				''|--wait) cmd_restore "${2-}" ;;
-				*)         die "bilinmeyen seçenek: '$2' (kullanım: $PROG restore [--wait])" ;;
+				*)         die restore_unknown_opt "$2" ;;
 			esac
 			;;
-		brightness|bri)  led_init; set_brightness "${2-}" ;;
-		off)             led_init; set_brightness_raw 0; printf 'söndürüldü\n' ;;
-		on)              led_init; set_brightness_raw "$LED_MAX"; printf 'açıldı\n' ;;
-		random)          led_init; random_vivid; apply_color "$PARSED" ;;
-		*)               led_init; parse_color "$@"; apply_color "$PARSED" ;;
+		brightness|bri)  check_argc 2 "$@"; led_init; set_brightness "${2-}" ;;
+		off)             check_argc 1 "$@"; led_init; set_brightness_raw 0; say turned_off ;;
+		on)              check_argc 1 "$@"; led_init; set_brightness_raw "$LED_MAX"; say turned_on ;;
+		random)          check_argc 1 "$@"; led_init; random_vivid; apply_color "$PARSED" ;;
+		*)               check_argc 3 "$@"; led_init; parse_color "$@"; apply_color "$PARSED" ;;
 	esac
 }
 
+# Katalog main'den ÖNCE dolmalı: main'in çağırdığı her şey die/say üzerinden
+# $MSG'ye bakıyor ve boş bir katalog "unknown message key" ile ölürdü.
+resolve_lang
+msg_init
 main "$@"

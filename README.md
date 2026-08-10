@@ -103,7 +103,7 @@ Kurulum şunları yapar:
 |---|---|
 | `/usr/local/bin/rgb` | CLI |
 | `/usr/local/bin/rgb-gui` | GTK4 arayüzü |
-| `/usr/share/applications/dev.salih.RgbKbd.desktop` | uygulama menüsünde "Klavye RGB" |
+| `/usr/share/applications/dev.salih.RgbKbd.desktop` | uygulama menüsünde "Klavye RGB" / "Keyboard RGB" |
 | `/etc/udev/rules.d/99-z-rgb-kbd-backlight.rules` | sudo'suz erişim + boot tetikleyici |
 | `/etc/systemd/system/rgb-restore.service` | boot'ta rengi geri yükler |
 | `/etc/systemd/system/rgb-resume.service` | uykudan uyanınca rengi geri yükler |
@@ -112,6 +112,8 @@ Kurulum şunları yapar:
 | `/etc/modules-load.d/clevo_wmi.conf` | `clevo_wmi` her boot'ta yüklensin |
 
 Kaldırmak için `sudo ./uninstall.sh` (profilleri de silmek için `--purge`).
+`--purge` bile `~/.config/rgb`'ye dokunmaz: dil ve tema senin tercihin, makinenin
+durumu değil. Onu istiyorsan elle sil — yoksa yeniden kurunca arayüz eski dilde açılır.
 
 ## Kullanım
 
@@ -163,7 +165,8 @@ rgb delete gaming
 
 ```bash
 rgb                     # rgb status ile aynı
-rgb status --json       # makine okunur: renk, parlaklık, kanal sırası, profiller
+rgb status --json       # makine okunur: renk, parlaklık, kanal sırası, profiller,
+                        #                sürüm, etkin dil
 rgb help                # tüm komutlar
 rgb --version           # -V de olur
 rgb restore             # /var/lib/rgb/color'daki rengi tekrar uygula
@@ -181,12 +184,17 @@ modüller    : clevo_wmi tuxedo_keyboard
 kayıtlı renk: 255 120 30  (/var/lib/rgb/color)
 ```
 
+Sistem dili Türkçe olmayan bir makinede aynı çıktı İngilizce basılır (bkz.
+[Dil ve tema](#dil-ve-tema)). `--json` çıktısı dilden bağımsızdır — alan adları
+her zaman İngilizce, arayüz onu ayrıştırıyor.
+
 ## Arayüz
 
-Uygulama menüsünde **Klavye RGB**, terminalden `rgb-gui`.
+Uygulama menüsünde **Klavye RGB** (İngilizce oturumda **Keyboard RGB**),
+terminalden `rgb-gui`.
 
 ```
-┌─ Klavye RGB ──────────────────┐
+┌─ Klavye RGB ───────────── ⟳ ☰ ┐
 │   ton + doygunluk çarkı  │ açık  │
 │                          │ ▬ton▬ │
 │                          │ koyu  │
@@ -209,6 +217,7 @@ Uygulama menüsünde **Klavye RGB**, terminalden `rgb-gui`.
   (Shift ile büyük adım). Çarkta sol/sağ ton, yukarı/aşağı doygunluk.
 - Arayüz sysfs'e kendisi yazmaz, her eylemde `rgb` komutunu çalıştırır. Bu yüzden
   CLI'daki doğrulama ve kurallar arayüzde de aynen geçerlidir.
+- Sağ üstteki **☰** menüsünde dil ve tema var — bkz. [Dil ve tema](#dil-ve-tema).
 
 Arayüzün kullandığı iki CLI özelliği:
 
@@ -216,6 +225,41 @@ Arayüzün kullandığı iki CLI özelliği:
 rgb status --json         # durum + profiller, tek satır JSON
 RGB_NO_SAVE=1 rgb 255 0 0 # uygula ama /var/lib/rgb/color'a yazma (canlı önizleme)
 ```
+
+## Dil ve tema
+
+Araç İngilizce ve Türkçe konuşuyor. Varsayılan **sistem diline** bakar: locale
+Türkçe ise Türkçe, değilse İngilizce. Yani senin makinende hiçbir şey değişmez,
+depoyu GitHub'dan indiren biri İngilizce görür.
+
+Arayüzde: **☰ menü → Tercihler**.
+
+| Ayar | Seçenekler |
+|---|---|
+| Arayüz dili | Sistem dili / English / Türkçe |
+| Tema | Sistem varsayılanı / Açık / Koyu |
+
+Tema yalnızca bu pencereyi etkiler, sistemin geri kalanına dokunmaz.
+
+Her iki ayar da `~/.config/rgb/config` dosyasında tutulur ve **komut satırıyla
+ortaktır** — arayüzden dili değiştirmek terminaldeki `rgb` çıktısını da değiştirir:
+
+```ini
+lang=tr        # en | tr | auto (sistem dilini izle)
+theme=dark     # system | light | dark  (yalnızca arayüz okur)
+```
+
+Dosyayı elle de düzenleyebilirsin. Tek seferlik ezmek için:
+
+```bash
+RGB_LANG=en rgb status
+```
+
+`RGB_LANG` ayarlıyken arayüzdeki dil seçimi devre dışı kalır ve sebebini söyler —
+aksi halde seçimi kaydedip hiçbir şeyin değişmediğini görürdün.
+
+Uygulama menüsündeki girdinin adı (`Klavye RGB` / `Keyboard RGB`) buna dahil
+değildir: onu masaüstü çiziyor ve yalnızca oturumun locale'ine bakıyor.
 
 ## Kalıcılık nasıl çalışıyor
 

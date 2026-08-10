@@ -9,11 +9,22 @@
 #   /etc/udev/rules.d/99-z-rgb-kbd-backlight.rules  sudo'suz erişim + boot tetikleyici
 #   /etc/systemd/system/rgb-{restore,resume}.service  boot ve uyanma sonrası renk
 #   /var/lib/rgb/                                 kayıtlı renk ve profiller
+#   /usr/local/share/doc/rgb/README.md            ünitelerin Documentation= hedefi
 #   /etc/modules-load.d/clevo_wmi.conf            zincirin olmazsa olmazı
+#
+# Burada olmayan tek kullanıcıya ait dosya ~/.config/rgb/config (dil + tema): onu
+# root yazmaz, arayüz kullanıcı adına ilk seçimde oluşturur. Kurulumun $HOME'a
+# uzanması sudo ile kuran ile kullanan farklı kişiyse yanlış eve yazmak demekti.
 
 set -euo pipefail
 
-readonly SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Atama ile readonly ayrı: 'readonly SRC=$(cd ... )' biçiminde satırın çıkış kodu
+# readonly'nin (her zaman 0), cd'nin değil. set -e devreye girmiyordu, yani cd
+# başarısız olduğunda betik SRC='' ile devam edip kaynağı /bin/rgb sanıyordu —
+# yani yanlış dosyayı kurardı. Ayrıştırılmış hâlde cd'nin hatası görülüyor.
+SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) \
+	|| { echo "Kaynak dizin çözülemedi" >&2; exit 1; }
+readonly SRC
 readonly LED=/sys/class/leds/rgb:kbd_backlight
 
 (( EUID == 0 )) || { echo "Root gerekli:  sudo $0" >&2; exit 1; }

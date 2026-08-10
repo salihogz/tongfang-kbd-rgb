@@ -10,12 +10,33 @@
 
 set -uo pipefail
 
-readonly SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# Paketin KENDİ metin işlemesi de C locale'inde olmalı — bin/rgb'deki sebebin
+# aynısı, bir kez de burada yaşandı: tr_TR collation'da 'i' harfi [a-z] aralığından
+# düşüyor ve katalog taramasındaki 'grep -oE "[a-z_]+"' anahtarları ilk 'i'den
+# kesiyordu ('black_warning' -> 'black_warn'). Test yeşil/kırmızı olması gerekenden
+# bağımsız olarak geliştiricinin LANG'ına göre değişiyordu. 'sort'/'comm' de aynı
+# sebeple burada sabitleniyor.
+#
+# Locale'e bakan vakalar (tr_TR bölümü, Dil bölümü) bunu kendi çağrılarında eziyor.
+export LC_ALL=C
+
+# Atama ile readonly ayrı — install.sh'daki aynı sebep. Burada set -e de yok,
+# o yüzden hata elle yakalanıyor: SRC boş kalsaydı paket $SRC/bin/rgb'yi
+# /bin/rgb diye arayıp "dosya yok" değil, sessizce yanlış şeyi test ederdi.
+SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd) \
+	|| { echo "Kaynak dizin çözülemedi" >&2; exit 1; }
+readonly SRC
 readonly RGB="$SRC/bin/rgb"
 TMP=$(mktemp -d) || { echo "mktemp başarısız" >&2; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 export RGB_LED="$TMP/led" RGB_STATE_DIR="$TMP/state"
+# Çıktı dilini sabitle. İki sebep, ikisi de gerçek: (1) metne bakan testler
+# geliştiricinin LANG'ına göre bir geçip bir kalırdı, (2) RGB_CONFIG_DIR olmadan
+# testler kullanıcının gerçek ~/.config/rgb/config dosyasını okuyordu — yani
+# makinede 'lang=tr' yazan biri için paket kırmızıya dönüyordu. Dile bağlı
+# vakalar bu ikisini kendi içinde geçici olarak ezer.
+export RGB_LANG=en RGB_CONFIG_DIR="$TMP/config"
 # UPower yolunu kapat: sahte LED'de zaten devreye girmiyor ama testler gerçek
 # D-Bus'a bağlı olmasın.
 # gdbus'u gerçekten devre dışı bırak. Eskiden $TMP/bin hiç oluşturulmuyordu, yani
@@ -111,7 +132,7 @@ section "Parlaklık"
 reset_led 128
 "$RGB" brightness 33 >/dev/null 2>&1
 check "yüzde -> ham" "84" "$(cat "$TMP/led/brightness")"
-check "gidiş-dönüş kararlı" "%33" "$("$RGB" status | awk '/parlaklık/ {print $3}')"
+check "gidiş-dönüş kararlı" "33%" "$("$RGB" status | awk '/brightness/ {print $3}')"
 
 # Doğrulama '+08'i kabul ediyordu ama aritmetik bağlamda 08 sekizlik sanılıyordu:
 # 'brightness 08' çalışırken 'brightness +08' ölüyordu.
@@ -123,7 +144,7 @@ reset_led 255
 # %100 -> %90 -> 90*255/100 = 229 (tam sayı bölmesi aşağı yuvarlar). pct_of(229)
 # yine %90 verdiği için gidiş-dönüş kararlı; sürüklenme yok.
 check "-10 göreli" "229" "$(cat "$TMP/led/brightness")"
-check "-10 sonrası yüzde kararlı" "%90" "$("$RGB" status | awk '/parlaklık/ {print $3}')"
+check "-10 sonrası yüzde kararlı" "90%" "$("$RGB" status | awk '/brightness/ {print $3}')"
 reset_led; check_rc "101 reddedilir" 1 "$RGB" brightness 101
 reset_led; check_rc "harf reddedilir"  1 "$RGB" brightness abc
 
@@ -252,6 +273,378 @@ check "save sembolik linki ezmez" "kurban" "$(cat "$TMP/kurban")"
 check "list sembolik linki göstermez" "" \
 	"$("$RGB" list | grep -c '^  link ' | tr -d '0')"
 
+# --- mutasyon testinde yakalanmayan boşluklar --------------------------------
+# Aşağıdakilerin hepsi kodda doğru davranıyordu ama hiçbir test kontrol etmiyordu:
+# ilgili satır silindiğinde 68 testin hepsi geçiyordu.
+
+# 'rgb list' geçersiz adlı düz dosyayı göstermemeli; aksi halde listede görünen bir
+# profili 'rgb load' reddediyor ve CLI ile arayüz farklı liste gösteriyor.
+reset_led
+printf '1 2 3\n' >"$TMP/state/profiles/ge çersiz"
+check "list geçersiz adı göstermez" "" \
+	"$("$RGB" list | grep -F 'ge çersiz')"
+check "load geçersiz adı reddeder" "1" \
+	"$( "$RGB" load 'ge çersiz' >/dev/null 2>&1; echo $? )"
+
+# JSON tarafında da aynı süzgeç olmalı: symlink profil arayüzde hayalet satır
+# oluşturuyor ve hedef dosyanın ilk satırı okunuyordu.
+reset_led
+printf 'gizli\n' >"$TMP/gizli_dosya"
+ln -s "$TMP/gizli_dosya" "$TMP/state/profiles/link"
+check "status --json sembolik profili listelemez" "yok" \
+	"$("$RGB" status --json | python3 -c 'import json,sys
+p=[x["name"] for x in json.load(sys.stdin)["profiles"]]
+print("var" if "link" in p else "yok")')"
+
+# multi_index 3 kanaldan azsa sysfs'e eksik değer yazılıyordu (sürücü 3 bekliyor).
+reset_led
+printf 'red green\n' >"$TMP/led/multi_index"
+check_rc "eksik kanallı multi_index reddedilir" 1 "$RGB" red
+
+# Bu ikisi 'unbound variable' ve 'division by 0' ile ham bash hatası veriyordu.
+reset_led
+printf 'xx\n' >"$TMP/led/brightness"
+check_rc "harf içeren brightness reddedilir" 1 "$RGB" status
+reset_led
+printf '0\n' >"$TMP/led/max_brightness"
+check_rc "max_brightness=0 reddedilir" 1 "$RGB" status
+
+# Fazladan argüman her dalda reddedilmeli; eskiden yalnızca 'status' bakıyordu ve
+# 'rgb 255 0 0 50' yazan kullanıcı dördüncü sayıyı parlaklık sanıyordu.
+reset_led
+check_rc "renkte fazladan argüman reddedilir"     1 "$RGB" 255 0 0 50
+check_rc "brightness'ta fazladan argüman reddedilir" 1 "$RGB" brightness 50 9
+check_rc "save'de fazladan argüman reddedilir"    1 "$RGB" save p fazla
+check_rc "on'da fazladan argüman reddedilir"      1 "$RGB" on fazla
+# 'her dalda' bir süre yalnızca check_argc'nin yorumunda geçerliydi: help ve
+# --version denetimin dışında kalmıştı. 'rgb help save' komut başına yardım varmış
+# gibi genel yardımı basıp rc=0 dönüyordu.
+check_rc "help'te fazladan argüman reddedilir"    1 "$RGB" help save
+check_rc "--version'da fazladan argüman reddedilir" 1 "$RGB" --version fazla
+check_rc "help argümansız yine çalışır"           0 "$RGB" help
+check_rc "--version argümansız yine çalışır"      0 "$RGB" --version
+
+# Baştan sıfırlı değerler sekizlik sanılıyordu: 'rgb status --json' GEÇERSİZ JSON
+# üretiyordu ("rgb":[08,09,010]) ve arayüz hata sayfasına düşüyordu.
+reset_led
+printf '08 09 10 100\n' >"$TMP/state/profiles/sifirli"
+"$RGB" load sifirli >/dev/null 2>&1
+check "baştan sıfırlı profil normalize edilir" "8 9 10" \
+	"$(tr -d '\n' <"$TMP/led/multi_intensity")"
+# 'rgb list' aynı profili ham gösteriyordu: load '8 9 10' uygularken liste
+# '08 09 10' diyordu, yani aynı profilin üç ayrı yüzü vardı (list / load / --json).
+check "list baştaki sıfırları düşürür" "sifirli 8 9 10 100" \
+	"$("$RGB" list | awk '/^  sifirli/ {$1=$1; print}')"
+# Sayı olmayan alan olduğu gibi kalmalı: bozuk profil listede gizlenmiyor, o karar
+# bilinçli (ARCHITECTURE.md §7). Normalizasyon onu yutmamalı.
+printf 'kirikdeger\n' >"$TMP/state/profiles/bozukliste"
+check "list sayı olmayan alanı olduğu gibi basar" "bozukliste kirikdeger" \
+	"$("$RGB" list | awk '/^  bozukliste/ {$1=$1; print}')"
+rm -f "$TMP/state/profiles/bozukliste"
+check "baştan sıfırlı değerde JSON geçerli" "ok" \
+	"$("$RGB" status --json | python3 -c 'import json,sys; json.load(sys.stdin); print("ok")' 2>/dev/null)"
+
+# Yukarıdaki vaka yalnızca multi_intensity'ye bakıyordu ve stderr'i yutuyordu — bu
+# yüzden normalizasyonun SADECE order_channels'da yapıldığını, apply_color'ın ham
+# dizeyi to_hex ve save_state'e geçirmeye devam ettiğini gizliyordu. Ölçülen:
+#   rgb: line 484: printf: 08: invalid octal number   <- kullanıcıya ham bash hatası
+#   renk: 08 09 10  (#00000a)                         <- hex YANLIŞ (#08090a olmalı)
+#   /var/lib/rgb/color -> "08 09 10"                  <- boot'ta aynı hata tekrar
+# Testin dar olması hatanın kendisi kadar önemli: dar test hatayı korur.
+reset_led
+printf '08 09 10 100\n' >"$TMP/state/profiles/sifirli"
+check "baştan sıfırlı profil ham bash hatası basmaz" "" \
+	"$("$RGB" load sifirli 2>&1 >/dev/null | grep -F 'invalid octal number')"
+check "baştan sıfırlı profilde hex doğru" "1" \
+	"$("$RGB" load sifirli 2>/dev/null | grep -c '#08090a')"
+check "baştan sıfırlı profil durum dosyasına normalize yazılır" "8 9 10" \
+	"$(cat "$TMP/state/color")"
+
+# Aynı asimetri parlaklıkta: valid_brightness_raw '08'i (10# ile) kabul ediyor ama
+# set_brightness_raw ham belirteci aritmetiğe sokuyordu. Sonuç iki ham bash hatası
+# ve HİÇ kırpılmamış bir değerin sysfs'e yazılması — kırpma iki satır da atlanıyor.
+reset_led
+printf '255 0 0 08\n' >"$TMP/state/profiles/bri08"
+check "baştan sıfırlı parlaklık ham bash hatası basmaz" "" \
+	"$("$RGB" load bri08 2>&1 >/dev/null | grep -F 'value too great for base')"
+check "baştan sıfırlı parlaklık normalize edilir" "8" "$(cat "$TMP/led/brightness")"
+
+# multi_index'te tanınmayan kanal adı sessizce 0 sayılıyor, uydurma renk basılıyordu.
+reset_led
+printf 'red green mavi\n' >"$TMP/led/multi_index"
+check_rc "tanınmayan kanal adı reddedilir" 1 "$RGB" status
+reset_led
+
+# --- dil ---------------------------------------------------------------------
+
+section "Dil"
+
+# Bu bölümdeki her çağrı RGB_LANG ve LC_* değişkenlerini kendi eliyle kuruyor:
+# paketin başında RGB_LANG=en sabitlenmiş durumda ve geliştiricinin kabuğunda
+# LC_ALL ayarlı olabilir — LC_ALL, LANG'ı ezdiği için "LANG=tr" senaryosu onunla
+# birlikte sessizce yanlış şeyi test ederdi.
+lang_run() {  # lang_run <RGB_LANG ya da '-'> <LANG> <argümanlar...>
+	local want=$1 loc=$2; shift 2
+	if [[ $want == - ]]; then
+		env -u RGB_LANG -u LC_ALL -u LC_MESSAGES LANG="$loc" "$RGB" "$@"
+	else
+		env -u LC_ALL -u LC_MESSAGES RGB_LANG="$want" LANG="$loc" "$RGB" "$@"
+	fi
+}
+
+reset_led
+mkdir -p "$TMP/config"
+rm -f "$TMP/config/config"
+
+check "RGB_LANG=en İngilizce basar" "1" \
+	"$(lang_run en tr_TR.UTF-8 status | grep -c '^brightness')"
+check "RGB_LANG=tr Türkçe basar" "1" \
+	"$(lang_run tr en_US.UTF-8 status | grep -c '^parlaklık')"
+
+# Yapılandırma dosyası olmadığında sistem dili belirler. GitHub'dan indiren
+# yabancının İngilizce görmesinin tek dayanağı bu satır.
+check "ayar yokken LANG=tr -> Türkçe" "1" \
+	"$(lang_run - tr_TR.UTF-8 status | grep -c '^parlaklık')"
+check "ayar yokken LANG=en -> İngilizce" "1" \
+	"$(lang_run - en_US.UTF-8 status | grep -c '^brightness')"
+check "ayar yokken LANG boş -> İngilizce" "1" \
+	"$(lang_run - '' status | grep -c '^brightness')"
+
+# Boşluklu yazım ve yorum satırı: dosyayı elle düzenleyen kullanıcı 'lang = tr'
+# yazıyor ve bunun çalışmaması sessiz bir hayal kırıklığı olurdu.
+printf '# rgb ayarları\nlang = tr\n' >"$TMP/config/config"
+check "config lang=tr sistem dilini ezer" "1" \
+	"$(lang_run - en_US.UTF-8 status | grep -c '^parlaklık')"
+check "RGB_LANG config'i ezer" "1" \
+	"$(lang_run en tr_TR.UTF-8 status | grep -c '^brightness')"
+
+# Son satırda newline yoksa 'read' 1 döner ama satırı okumuştur — profillerde
+# tam olarak bu durum bir hataya yol açmıştı, config_get aynı tuzağa düşmesin.
+printf 'lang=tr' >"$TMP/config/config"
+check "newline'sız config okunur" "1" \
+	"$(lang_run - en_US.UTF-8 status | grep -c '^parlaklık')"
+
+# 'auto' = açıkça "sistemi izle". Arayüzdeki "Sistem dili" seçeneğinin dosyada bir
+# karşılığı olmalı; yoksa o seçimi kaydetmek anahtarı silmek demek olurdu.
+printf 'lang=auto\n' >"$TMP/config/config"
+check "lang=auto sistemi izler" "1" \
+	"$(lang_run - tr_TR.UTF-8 status | grep -c '^parlaklık')"
+
+# systemd ortamı: rgb-restore/rgb-resume 'ProtectHome=yes' ile koşuyor ve HOME
+# tanımsız olabiliyor. İki ayrı şey sınanıyor, ikisi de boot'ta sessizce bozulur:
+#
+# 1. Komut hiç ölmemeli. CONFIG_DIR'deki '${HOME:-}' kalkarsa 'set -u' burada
+#    betiği öldürür ve boot'ta renk geri yüklenmez — kullanıcının göreceği tek
+#    şey klavyenin beyaz açılması, sebebi yalnızca journal'da.
+# 2. Yapılandırma okunamıyor diye dil İngilizce'ye DÜŞMEZ; zincirin dördüncü
+#    adımı sistem locale'i ve systemd /etc/locale.conf'taki LANG'ı sistem
+#    servislerine geçiriyor. Bir zamanlar bin/rgb'de bunun tersini iddia eden
+#    bir yorum vardı ("journal hep İngilizce"); boot günlüğü Türkçe basıyordu.
+no_home_run() { env -u RGB_LANG -u LC_ALL -u LC_MESSAGES -u HOME \
+	-u XDG_CONFIG_HOME -u RGB_CONFIG_DIR LANG="$1" "$RGB" status; }
+check_rc "HOME tanımsızken komut ölmüyor" 0 no_home_run tr_TR.UTF-8
+check "HOME tanımsızken sistem locale'i geçerli (tr)" "1" \
+	"$(no_home_run tr_TR.UTF-8 | grep -c '^parlaklık')"
+check "HOME tanımsızken sistem locale'i geçerli (en)" "1" \
+	"$(no_home_run en_US.UTF-8 | grep -c '^brightness')"
+
+# Tanınmayan değerde susup İngilizce'ye düşüyoruz. Hata verip çıkmak 'rgb restore'u
+# boot'ta bozuk bir LANG yüzünden öldürebilirdi — dil bir tercih, işlev ona bağlı değil.
+printf 'lang=klingon\n' >"$TMP/config/config"
+check "tanınmayan dil -> İngilizce" "1" \
+	"$(lang_run - tr_TR.UTF-8 status | grep -c '^brightness')"
+check_rc "tanınmayan dil komutu öldürmez" 0 \
+	env -u RGB_LANG LANG=tr_TR.UTF-8 "$RGB" status
+rm -f "$TMP/config/config"
+
+# Hata yolu da çevrilmeli: kullanıcının gerçekten okuduğu metinlerin çoğu die'dan
+# geliyor ve yalnızca 'status' çevrilseydi bu hiç fark edilmezdi.
+check "hata mesajı da çevrilir" "1" \
+	"$(RGB_LED=/yok lang_run tr en_US.UTF-8 status 2>&1 | grep -c 'bulunamadı')"
+check "hata mesajı İngilizce de doğru" "1" \
+	"$(RGB_LED=/yok lang_run en tr_TR.UTF-8 status 2>&1 | grep -c 'not found')"
+
+check "yardım metni Türkçe" "1" "$(lang_run tr en_US.UTF-8 help | grep -c '^PARLAKLIK')"
+check "yardım metni İngilizce" "1" "$(lang_run en tr_TR.UTF-8 help | grep -c '^BRIGHTNESS')"
+
+# Arayüz kendi dilini CLI'ınkiyle karşılaştırabilsin diye JSON'da da duruyor.
+check "JSON lang alanı taşır" "tr" \
+	"$(lang_run tr en_US.UTF-8 status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["lang"])')"
+
+# --- katalog bütünlüğü (statik) ----------------------------------------------
+#
+# Aşağıdaki ikisi kaynağı okuyor, çalıştırmıyor. Sebebi: bir mesaj anahtarındaki
+# yazım hatası ancak o hata yolu gerçekten tetiklendiğinde ortaya çıkıyor ve
+# hata yollarının çoğu (izin yok, bozuk sysfs) testte bile zor kurulur. İkisi de
+# bulunduğu anda çalışan bir hata değil; tam da bu yüzden yakalanması gerekiyor.
+
+# Türkçe katalog İngilizce tabanın üstüne biniyor. Eksik bir anahtar çalışmayı
+# bozmaz — o satır sessizce İngilizce kalır, yani gözle fark edilmesi zor.
+en_keys=$(awk '/^\tMSG=\(/{f=1;next} f&&/^\t\)/{f=0} f' "$RGB" \
+	| grep -oE '^[[:blank:]]+\[[a-z_]+\]' | tr -d '[:blank:][]' | sort)
+tr_keys=$(awk '/^\tMSG\+=\(/{f=1;next} f&&/^\t\)/{f=0} f' "$RGB" \
+	| grep -oE '^[[:blank:]]+\[[a-z_]+\]' | tr -d '[:blank:][]' | sort)
+check "iki katalog aynı anahtarları taşır" "" "$(comm -3 <(echo "$en_keys") <(echo "$tr_keys"))"
+check "katalog boş değil" "geldi" "$([[ -n $en_keys ]] && echo geldi)"
+
+# Çağrı yerindeki her anahtar katalogda olmalı. t() bilinmeyen anahtarda
+# "internal error" ile ölüyor — yani yazım hatası, kullanıcıya asıl söylemek
+# istediğimiz mesaj yerine anlamsız bir iç hata gösterirdi.
+used_keys=$(grep -vE '^[[:space:]]*#' "$RGB" \
+	| grep -oE '(^|\|\||&&|;|\{|then|\))[[:space:]]*(die|warn|say|t)[[:space:]]+[a-z_]+' \
+	| grep -oE '(die|warn|say|t)[[:space:]]+[a-z_]+$' | awk '{print $2}' | sort -u)
+check "kullanılan her anahtar katalogda var" "" \
+	"$(comm -23 <(echo "$used_keys") <(echo "$en_keys"))"
+check "çağrı yeri taraması boş dönmedi" "geldi" "$([[ -n $used_keys ]] && echo geldi)"
+
+# Taramanın KAPSAMI da test edilmeli, yoksa sessizce daralır ve hep yeşil kalır.
+# İlk sürümde alternasyonda ')' yoktu: 'case' dallarındaki çağrılar ('*) die ...')
+# hiç taranmıyordu ve oradaki bir yazım hatası kullanıcıya asıl mesaj yerine
+# "internal error: unknown message key" gösterirdi — testin var oluş sebebi tam
+# olarak buydu. Aşağıdaki üç anahtar yalnızca case dallarında geçiyor.
+check "case dallarındaki anahtarlar da taranıyor" "3" \
+	"$(echo "$used_keys" \
+		| grep -cE '^(unknown_channel|status_unknown_opt|restore_unknown_opt)$')"
+
+reset_led
+
+# --- arayüz katalogu ve CLI ile dil eşleşmesi --------------------------------
+
+section "Arayüz (rgb-gui)"
+
+# gui/rgb-gui'yi modül olarak yükleyip içindeki fonksiyonları doğrudan çağırıyoruz.
+# Dosya adında tire var, o yüzden düz 'import' çalışmıyor.
+readonly GUI_RUN='
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("g", sys.argv[1])
+g = importlib.util.module_from_spec(importlib.util.spec_from_loader("g", loader))
+loader.exec_module(g)
+exec(sys.argv[2])
+'
+gui_py() { python3 -c "$GUI_RUN" "$SRC/gui/rgb-gui" "$1"; }
+
+if ! python3 -c 'import gi; gi.require_version("Adw","1")' 2>/dev/null; then
+	printf '  \033[33m—\033[0m python-gobject/libadwaita yok, arayüz testleri atlandı\n'
+else
+	check "arayüz katalogları aynı anahtarları taşır" "[]" \
+		"$(gui_py 'print(sorted(set(g.TEXTS["en"]) ^ set(g.TEXTS["tr"])))')"
+
+	# Katalogda karşılığı olmayan bir anahtar arayüzde '[anahtar]' diye görünür —
+	# çalışır ama etiket yerine anahtarı gösterir. Kaynağı tarayıp önden yakalıyoruz.
+	check "arayüzde kullanılan her anahtar katalogda var" "[]" \
+		"$(gui_py 'import re
+src = open(sys.argv[1], encoding="utf-8").read()
+used = {m.group(1) for m in re.finditer(r"_\(\s*\"([a-z_]+)\"", src)}
+print(sorted(used - set(g.TEXTS["en"])))')"
+
+	# PRESETS adları katalogdan geliyor ama _("...") biçiminde yazılmadığı için
+	# yukarıdaki tarama onları görmüyor; ayrıca kontrol ediyoruz.
+	check "hazır renk adları katalogda var" "[]" \
+		"$(gui_py 'print(sorted({k for k, _v in g.PRESETS} - set(g.TEXTS["en"])))')"
+
+	# Yüzde biçimi de dile bağlı: Türkçe '%70', İngilizce '70%'. Arayüzde dört
+	# yerde '"%%%d" % pct' diye sabitlenmişti — kataloga taşınan onca metnin
+	# arasında gözden kaçtı ve İngilizce pencerede '%70' yazıyordu, üstelik CLI
+	# aynı anda '70%' basarken.
+	check "yüzde biçimi dile göre değişir" "70% | %70" \
+		"$(gui_py 'g.set_language("en"); a = g._("pct", 70)
+g.set_language("tr"); print(a, "|", g._("pct", 70))')"
+	check "arayüzde sabit yüzde biçimi kalmadı" "0" \
+		"$(grep -vE '^[[:space:]]*#' "$SRC/gui/rgb-gui" | grep -cE '%%%d[^"]*" *%')"
+
+	# Tema oturum içinde değiştirilebiliyor; do_activate onu başlangıçtaki değerden
+	# değil DOSYADAN okumalı. Aksi halde uygulamayı açıkken menüden tekrar
+	# başlatmak (activate mevcut örneğe iletilir) temayı eskisine geri çeviriyordu.
+	printf 'theme=dark\n' >"$TMP/config/config"
+	check "tema dosyadan okunur" "dark" "$(gui_py 'print(g.current_theme())')"
+	printf 'theme=klingon\n' >"$TMP/config/config"
+	check "tanınmayan tema -> system" "system" "$(gui_py 'print(g.current_theme())')"
+	rm -f "$TMP/config/config"
+
+	# Temanın dosyadan okunması yetmiyordu: dil yalnızca main()'de bir kez
+	# kuruluyordu. Dosyayı elle 'lang=tr' yapıp menüden simgeye tekrar tıklayan
+	# kullanıcıda tema değişip dil değişmiyordu — CLI Türkçe, pencere İngilizce.
+	check "do_activate dili de dosyadan okur" "var" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.Application.do_activate)
+print("var" if "resolve_language" in src else "yok")')"
+
+	# Ok tuşuyla gelen renk KEY_COMMIT_MS boyunca bekliyor. Pencere o arada
+	# kapanırsa (kullanıcı X'e bastı ya da dil değişimi _rebuild ile close()
+	# çağırdı) bekleyen kayıt düşüyordu: LED'de yeni renk, durum dosyasında eski
+	# renk, bir sonraki boot'ta 'rgb restore' eskisini geri getiriyordu. _on_close
+	# artık kaydı ATMADAN ÖNCE bir kez çalıştırıyor — sıra da önemli, _closed
+	# bayrağı kalkarsa kayıt bilerek atlanıyor.
+	check "kapanış bekleyen klavye kaydını yazar" "sıra doğru" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.Window._on_close)
+run_at = src.find("self.cli.run")
+closed_at = src.find("self._closed = True")
+print("sıra doğru" if 0 <= run_at < closed_at else
+      "run=%d closed=%d" % (run_at, closed_at))')"
+
+	# RGB_NO_SAVE=1 rgb-gui (hata ayıklarken tipik) ile açıldığında değişken her alt
+	# sürece miras kalıyordu: hiçbir renk hiçbir zaman kalıcı olmuyor ve arayüz
+	# bunu hiç belli etmiyordu. Senkron yol onu düşürmeli.
+	check "arayüz miras alınan RGB_NO_SAVE'i düşürür" "yok" \
+		"$(RGB_NO_SAVE=1 gui_py 'print(g.Cli._env(None).get("RGB_NO_SAVE", "yok"))')"
+	# Asenkron yolun aynı ikizi: 'if no_save' tek dallıyken kalıcı çağrılar da
+	# miras yoluyla kaydı atlıyordu. İki dal da açıkça kurulmalı.
+	check "spawn RGB_NO_SAVE'i iki dalda da kurar" "1" \
+		"$(grep -cF '"1" if no_save else "0"' "$SRC/gui/rgb-gui")"
+
+	# _open_preferences bir süre koşulsuzdu ve doğru çalışıyor görünüyordu, çünkü
+	# _rebuild'in tek çağıranı tercihler diyaloğuydu. do_activate da buraya girince
+	# hiç açılmamış bir tercihler penceresi kendiliğinden açılıyordu.
+	check "yeniden kurma tercihleri yalnız açıksa geri açar" "koşullu" \
+		"$(gui_py 'import inspect, re
+src = inspect.getsource(g.Window._rebuild)
+m = re.search(r"^(\s*)new\._open_preferences\(\)", src, re.M)
+print("koşullu" if m and len(m.group(1)) > 8 else "koşulsuz")')"
+
+	# Çark iki eksenli ama AT-SPI'nın iki eksenli değer rolü yok: VALUE_NOW yalnız
+	# tonu izliyor, doygunluğu taşıyan şey VALUE_TEXT. Yani wheel_value'dan bir
+	# ekseni düşürmek görünürde zararsız bir sadeleştirme ama doygunluğu ekran
+	# okuyucudan tamamen koparır — geri kalan hiçbir test bunu görmez.
+	check "çark seslendirmesi iki ekseni de taşır" "2 eksen" \
+		"$(gui_py 'g.set_language("en"); t = g._("wheel_value", 210, 80)
+print("2 eksen" if "210" in t and "80" in t else t)')"
+
+	# Yapılandırma yolu iki tarafta AYNI olmalı. Ayrışırsa arayüzdeki dil seçimi
+	# kaydedilir ama komut onu hiç görmez — kullanıcı için "ayar tutmuyor" demek.
+	check "config yolu CLI ile aynı" "eşit" \
+		"$( cli_path=$("$RGB" help | grep -oE '/[^[:space:]:]*/config' | head -1)
+		    gui_path=$(gui_py 'print(g.CONFIG_FILE)')
+		    [[ $cli_path == "$gui_path" ]] && echo eşit || echo "CLI=$cli_path GUI=$gui_path" )"
+
+	# Asıl mesele: aynı girdide iki taraf aynı dile varmalı. Ayrışırlarsa pencere
+	# Türkçe, komutun bastığı hata İngilizce olurdu (ya da tersi).
+	mismatch=''
+	for combo in "- - tr_TR.UTF-8" "- - en_US.UTF-8" "- - " \
+	             "- tr en_US.UTF-8" "- en tr_TR.UTF-8" "- auto tr_TR.UTF-8" \
+	             "- klingon tr_TR.UTF-8" "tr - en_US.UTF-8" "en tr tr_TR.UTF-8"; do
+		# shellcheck disable=SC2086
+		set -- $combo
+		envlang=$1; conflang=${2:--}; loc=${3-}
+		rm -f "$TMP/config/config"
+		[[ $conflang == - ]] || printf 'lang=%s\n' "$conflang" >"$TMP/config/config"
+		if [[ $envlang == - ]]; then
+			pre=(env -u RGB_LANG -u LC_ALL -u LC_MESSAGES "LANG=$loc")
+		else
+			pre=(env -u LC_ALL -u LC_MESSAGES "RGB_LANG=$envlang" "LANG=$loc")
+		fi
+		cli=$("${pre[@]}" "$RGB" status --json \
+			| python3 -c 'import json,sys; print(json.load(sys.stdin)["lang"])')
+		gui=$("${pre[@]}" python3 -c "$GUI_RUN" "$SRC/gui/rgb-gui" 'print(g.resolve_language())')
+		[[ $cli == "$gui" ]] || mismatch+="[$combo -> CLI=$cli GUI=$gui]"
+	done
+	check "CLI ve arayüz aynı dile varır" "" "$mismatch"
+	rm -f "$TMP/config/config"
+fi
+
+reset_led
+
 # --- restore -----------------------------------------------------------------
 
 section "Restore"
@@ -284,6 +677,9 @@ reset_led; check_rc "restore --bekle yazım hatası yakalanır" 1 "$RGB" restore
 
 section "JSON"
 reset_led
+# $0 bilerek tek tırnak içinde: genişlemesi gereken yer alt kabuk, burası değil.
+# Yol ayrı argüman olarak geçiyor ki içinde boşluk olan bir $SRC bölünmesin.
+# shellcheck disable=SC2016
 check_rc "status --json geçerli JSON" 0 \
 	bash -c '"$0" status --json | python3 -m json.tool >/dev/null' "$RGB"
 
@@ -308,8 +704,116 @@ check "kontrol karakterli LED yolu geçerli JSON verir" "ok" \
 		| python3 -c 'import json,sys; json.load(sys.stdin); print("ok")' 2>/dev/null)"
 
 reset_led
-check "JSON sürüm alanı taşır" "1.1.0" \
+check "JSON sürüm alanı taşır" "1.2.0" \
 	"$("$RGB" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+
+# --- paketleme ---------------------------------------------------------------
+
+section "Paketleme"
+
+# install.sh'ın gerçekten kurduğu dosyaların listesi. Başlıktaki yorum ve README
+# tablosu elle tutuluyor, kod ise 'install -D' ile yazıyor — tek doğruluk kaynağı
+# kod, o yüzden liste oradan çıkarılıyor. Süreklilik satırları (\ ile bölünmüş
+# install çağrıları) önce birleştiriliyor, yoksa hedef yol ayrı satırda kalıp
+# taramadan kaçıyor.
+mapfile -t INSTALLED < <(
+	sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ta}' "$SRC/install.sh" \
+		| grep -oE 'install -Dm[0-7]+ .*' | awk '{print $NF}' | sort -u
+)
+check_rc "kurulan dosya listesi boş dönmedi" 0 test "${#INSTALLED[@]}" -gt 0
+
+# Kurulup kaldırılmayan dosya sessiz bir sızıntı: 'kaldırdım' diyen kullanıcının
+# diskinde kalıyor ve bir dahaki kuruluma eski sürüm olarak karışıyor. Bu dalda
+# eklenen bir dosya yoktu, ama listelerin ikisi de elle tutulduğu için bir sonraki
+# eklemede kayma buradan görünsün. Ön ek eşleşmesi kasıtlı: uninstall
+# '/usr/local/share/doc/rgb' dizinini komple siliyor, altındaki README.md'yi ayrıca
+# saymıyor.
+missing_rm=""
+for p in "${INSTALLED[@]}"; do
+	found=""
+	while IFS= read -r r; do
+		[[ $p == "$r" || $p == "$r"/* ]] && { found=1; break; }
+	done < <(grep -oE '/(usr|etc|var)/[A-Za-z0-9._/-]+' "$SRC/uninstall.sh" | sort -u)
+	[[ -n $found ]] || missing_rm+="$p "
+done
+check "kurulan her dosyayı uninstall.sh siliyor" "" "$missing_rm"
+
+# install.sh'ın başlığı 'kurduğu şeyler' diye bir liste sayıyor ve
+# /usr/local/share/doc/rgb/README.md orada bir süre eksik kaldı — systemd
+# ünitelerinin Documentation= hedefi olmasına rağmen. Yorum yalan söylüyorsa
+# okuyanı yanlış yere gönderir.
+# Yalnızca yorum satırlarına bak. İlk hâli tüm dosyayı tarıyordu ve bu testi
+# vakum yapıyordu: yolu kuran 'install -D' satırının kendisi zaten yolu içerdiği
+# için başlıktan silinen satır hiç fark edilmiyordu (mutasyonla ölçüldü).
+mapfile -t HDR < <(grep -E '^#' "$SRC/install.sh")
+missing_hdr=""
+for p in "${INSTALLED[@]}"; do
+	printf '%s\n' "${HDR[@]}" | grep -qF "$p" && continue
+	# Başlık rgb-{restore,resume}.service diye kısaltıyor; iki yolu da bu tek
+	# satır karşılıyor, düz metin araması onu göremez.
+	base=${p##*/}; stem=${base%%.*}; ext=${base#*.}
+	printf '%s\n' "${HDR[@]}" \
+		| grep -qE "\{[^}]*${stem#rgb-}[^}]*\}\.${ext}" && continue
+	missing_hdr+="$p "
+done
+check "install.sh başlığı kurduğu her dosyayı sayıyor" "" "$missing_hdr"
+
+# README'nin kurulum tablosu kullanıcının 'bu araç makineme ne bıraktı' sorusunun
+# tek cevabı. Koddan sapması, kaldırmayı elle yapmak isteyene eksik liste vermek.
+missing_readme=""
+for p in "${INSTALLED[@]}"; do
+	grep -qF "$p" "$SRC/README.md" || missing_readme+="$p "
+done
+check "README kurulum tablosu kurulan her dosyayı sayıyor" "" "$missing_readme"
+
+# ~/.config/rgb --purge ile bile silinmiyor (kullanıcı tercihi, makine durumu
+# değil). Bu karar doğru ama sessizdi: --purge'ü 'her şeyi temizle' sanan kullanıcı
+# yeniden kurunca arayüzün eski dilde açılmasının sebebini kodda arıyordu. Karar
+# artık iki yerde de yazılı; yazılı kalsın diye burada.
+check_rc "uninstall korunan yapılandırmayı söylüyor" 0 \
+	grep -q '\.config/rgb' "$SRC/uninstall.sh"
+# Ters tırnaklar aranan desenin parçası (README'de kod biçimli yazılı), komut
+# ikamesi değil — tek tırnak bu yüzden.
+# shellcheck disable=SC2016
+check_rc "README korunan yapılandırmayı söylüyor" 0 \
+	grep -q '`~/.config/rgb`' "$SRC/README.md"
+
+# --- statik çözümleme --------------------------------------------------------
+
+section "Statik çözümleme"
+
+readonly SHELL_SRC=(bin/rgb install.sh uninstall.sh tests/run.sh)
+
+# 'readonly VAR=$(komut)' tek satırda: satırın çıkış kodu readonly'nin, yani her
+# zaman 0. install.sh bunu yapıyordu ve 'set -e' devreye girmiyordu — cd
+# başarısız olsa SRC='' kalıp kurulum kaynağı /bin/rgb sanılacaktı, yani yanlış
+# dosya kurulacaktı. Sessizce yanlış şey yapmak, gürültüyle ölmekten kötü.
+#
+# Bu vaka shellcheck'ten bağımsız: paket shellcheck'i olmayan makinede de
+# koşuyor ve o zaman regresyonu yakalayan tek şey bu.
+#
+# Desendeki '[^(]' şart: '=$(' aritmetik genişlemenin '=$((' başlangıcını da
+# yakalıyor ve bin/rgb'deki 'local raw=$((10#$1))' satırlarını hata sanıyordu.
+# Aritmetik genişlemede maskeleme sorunu yok, komut çalışmıyor.
+for f in "${SHELL_SRC[@]}"; do
+	check_rc "$f: readonly ile komut ikamesi aynı satırda değil" 1 \
+		grep -qE '^[[:space:]]*(readonly|declare|local)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*=\$\(([^(]|$)' \
+		"$SRC/$f"
+done
+
+# Aracın kendisi. CLAUDE.md'de "varsa" diye geçiyor, o yüzden yokluğu
+# başarısızlık değil — ama varken temiz olmalı. Bir zamanlar değildi: SC2155
+# (yukarıdaki gerçek hata), SC2179 (order_channels 'out'u dizi, json_escape
+# string tanımlıyordu) ve iki bilinçli desen bir arada duruyordu. Bilinçli
+# olanlar artık gerekçeli 'disable' yorumlarıyla susturuluyor, yani bu vaka
+# "hiç uyarı yok"u sınayabiliyor.
+if command -v shellcheck >/dev/null 2>&1; then
+	for f in "${SHELL_SRC[@]}"; do
+		check_rc "$f: shellcheck temiz" 0 shellcheck "$SRC/$f"
+	done
+else
+	printf '  \033[33m-\033[0m shellcheck kurulu değil, atlandı\n'
+fi
 
 # --- özet --------------------------------------------------------------------
 
