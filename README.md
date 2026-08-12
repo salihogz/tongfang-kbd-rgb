@@ -344,3 +344,7 @@ senkron olmaması: kaynak dosyada değişiklik yapıp kurulumu tazelemeden (`sud
 komutunu elle çalıştırıp geçerli JSON döndüğünü doğrula.
 
 Detaylı donanım/sürücü analizi için: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+
+## Lisans
+
+[MIT](LICENSE).
