@@ -815,6 +815,182 @@ reset_led
 check "JSON sürüm alanı taşır" "1.2.0" \
 	"$("$RGB" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
 
+# --- Tur A: dış inceleme bulguları --------------------------------------------
+#
+# 10 Ağustos 2026 denetiminin dokuz davranış/tutarlılık bulgusu artı mutasyon
+# testinde kaçan üç boşluk. Düzeltmelerin gerekçesi kodda ilgili satırın
+# yanında duruyor; buradaki yorumlar yalnızca hangi vakanın neyi koruduğunu
+# anlatıyor.
+
+section "Tur A: dış inceleme bulguları"
+
+# 1. config_get satır sonu yorumunu desteklemiyordu: yardım metninin kendi
+#    örneği 'lang=en   # or: tr, auto' kopyalanıp 'tr' yapılınca sessizce
+#    İngilizce'ye düşüyordu.
+reset_led
+printf 'lang=tr        # or: en, auto\n' >"$TMP/config/config"
+check "satır sonu yorumu atılır" "1" \
+	"$(lang_run - en_US.UTF-8 status | grep -c '^parlaklık')"
+
+# '#' yalnızca boşlukla ÖNCELENDİĞİNDE yorum sayılmalı — koşulsuz kesmek
+# ileride 'color=#ff0000' gibi bir değeri sessizce boşaltırdı. Doğrudan
+# 'color' anahtarı yok; aynı huniden geçen 'lang' üzerinden kanıtlanıyor:
+# boşluksuz '#' kırpılmazsa değer 'tr#comment' olur, tanınmayan sayılıp
+# İngilizce'ye düşer.
+printf 'lang=tr#comment\n' >"$TMP/config/config"
+check "boşluksuz '#' yorum sayılmaz" "1" \
+	"$(lang_run - tr_TR.UTF-8 status | grep -c '^brightness')"
+
+printf 'lang="tr"\n' >"$TMP/config/config"
+check "çift tırnaklı değer soyulur" "1" \
+	"$(lang_run - en_US.UTF-8 status | grep -c '^parlaklık')"
+printf "lang='tr'\n" >"$TMP/config/config"
+check "tek tırnaklı değer soyulur" "1" \
+	"$(lang_run - en_US.UTF-8 status | grep -c '^parlaklık')"
+printf 'lang=TR\n' >"$TMP/config/config"
+check "büyük harfli değer küçültülür" "1" \
+	"$(lang_run - en_US.UTF-8 status | grep -c '^parlaklık')"
+rm -f "$TMP/config/config"
+
+# 2. status --json'da "brightness":null iki anlama geliyordu: "alan yok"
+#    (yüklenebilir profil) ve "alan geçersiz" (load rc=1). Şimdi alan VARSA
+#    ama geçersizse rgb VE brightness ikisi de null; alan YOKSA yalnızca
+#    brightness null, rgb dolu kalır.
+reset_led
+printf '255 0 0 999\n' >"$TMP/state/profiles/brigecersiz"
+check "geçersiz 4. alanlı profilde rgb:null" "null" \
+	"$("$RGB" status --json | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+p=next(x for x in d["profiles"] if x["name"]=="brigecersiz")
+print("null" if p["rgb"] is None else p["rgb"])')"
+check "geçersiz 4. alanlı profilde brightness:null" "null" \
+	"$("$RGB" status --json | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+p=next(x for x in d["profiles"] if x["name"]=="brigecersiz")
+print("null" if p["brightness"] is None else p["brightness"])')"
+rm -f "$TMP/state/profiles/brigecersiz"
+
+printf '10 20 30\n' >"$TMP/state/profiles/parlaksiz"
+check "parlaklık alanı yok profilde rgb dolu kalır" "10,20,30" \
+	"$("$RGB" status --json | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+p=next(x for x in d["profiles"] if x["name"]=="parlaksiz")
+print(",".join(map(str,p["rgb"])))')"
+check "parlaklık alanı yok profilde brightness:null (yüklenebilir)" "null" \
+	"$("$RGB" status --json | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+p=next(x for x in d["profiles"] if x["name"]=="parlaksiz")
+print("null" if p["brightness"] is None else p["brightness"])')"
+rm -f "$TMP/state/profiles/parlaksiz"
+
+# 3. cmd_load 'apply_color ... 0' çağırıyordu: otomatik açmanın belgelenmemiş
+#    üçüncü istisnası. 3 alanlı (parlaklıksız) bir profil sönük lambada
+#    yüklenince renk yazılıyor, lamba açılmıyordu — ARCHITECTURE §3'teki
+#    "en sinsi tuzak".
+reset_led 0
+printf '10 20 30\n' >"$TMP/state/profiles/uconlu"
+"$RGB" load uconlu >/dev/null 2>&1
+check "parlaklık alanı olmayan profil sönük lambayı açar" "255" \
+	"$(cat "$TMP/led/brightness")"
+rm -f "$TMP/state/profiles/uconlu"
+
+# 4. status/list grup yazılabilir dosyaların (video grubu, §5) HAM içeriğini
+#    terminale basıyordu: OSC dizisi yazan bir grup üyesi terminal başlığını
+#    değiştirebiliyordu. sanitize_out basılamayan karakterleri '?' yapıyor.
+reset_led
+printf '\033]0;pwned\007oops\n' >"$TMP/state/color"
+check "status kontrol karakterini süzer" "" \
+	"$("$RGB" status 2>&1 | grep -F $'\033')"
+check "status süzülmüş metni yine de basar" "1" \
+	"$("$RGB" status 2>&1 | grep -c 'oops')"
+reset_led
+printf '\033]0;pwned\00799 0 0\n' >"$TMP/state/profiles/kontrollu"
+check "list kontrol karakterini süzer" "" \
+	"$("$RGB" list 2>&1 | grep -F $'\033')"
+rm -f "$TMP/state/profiles/kontrollu"
+
+# 5. profile_bri_invalid sabit "0-255" diyordu, gerçek sınır $LED_MAX.
+reset_led
+printf '2000\n' >"$TMP/led/max_brightness"
+printf '1 2 3 5000\n' >"$TMP/state/profiles/asiriparlak"
+check "parlaklık hata mesajı gerçek LED_MAX'ı basar" "1" \
+	"$("$RGB" load asiriparlak 2>&1 | grep -c '0-2000')"
+check "parlaklık hata mesajı sabit 255 basmaz" "" \
+	"$("$RGB" load asiriparlak 2>&1 | grep -F '0-255')"
+rm -f "$TMP/state/profiles/asiriparlak"
+
+# 6. 'status' dalında argüman doğrulaması led_init'ten SONRA koşuyordu:
+#    'RGB_LED=/yok rgb status --jsonn' "LED bulunamadı" diyordu, yazım
+#    hatası kayboluyordu.
+reset_led
+check "LED yokken de yazım hatası önce yakalanır" "1" \
+	"$(RGB_LED=/yok "$RGB" status --jsonn 2>&1 | grep -c 'unknown option')"
+check "LED yokken yazım hatası 'LED not found' basmaz" "" \
+	"$(RGB_LED=/yok "$RGB" status --jsonn 2>&1 | grep -F 'LED not found')"
+
+# 7. led_init/cur_brightness/read_color 'read'in dönüş kodunu hata sayıyordu;
+#    son satırda newline yoksa 'read' 1 döner ama değeri okumuştur.
+reset_led
+printf '255' >"$TMP/led/max_brightness"
+check_rc "newline'sız max_brightness okunur" 0 "$RGB" status
+reset_led
+printf 'red green blue' >"$TMP/led/multi_index"
+check_rc "newline'sız multi_index okunur" 0 "$RGB" status
+reset_led
+printf '128' >"$TMP/led/brightness"
+check_rc "newline'sız brightness okunur" 0 "$RGB" status
+reset_led
+printf '10 20 30' >"$TMP/led/multi_intensity"
+check_rc "newline'sız multi_intensity okunur" 0 "$RGB" status
+
+# 8. 'rgb brightness off' çalışıyordu ama hiçbir yardım metninde geçmiyordu.
+reset_led 255
+"$RGB" brightness off >/dev/null 2>&1
+check "brightness off sıfıra çeker" "0" "$(cat "$TMP/led/brightness")"
+check "yardım metninde 'off' var (İngilizce)" "1" \
+	"$(lang_run en tr_TR.UTF-8 help | grep -c 'min|off')"
+check "yardım metninde 'off' var (Türkçe)" "1" \
+	"$(lang_run tr en_US.UTF-8 help | grep -c 'min|off')"
+
+# 9. valid_profile_name baştaki '_'e hep izin veriyordu ama mesaj "harf/rakam
+#    ile başlamalı" diyordu — regex doğruydu, mesaj yalan söylüyordu.
+reset_led
+"$RGB" red >/dev/null 2>&1
+check_rc "alt çizgiyle başlayan profil adı kabul edilir" 0 "$RGB" save _gecerli
+"$RGB" delete _gecerli >/dev/null 2>&1
+check "geçersiz başlangıçlı ad hata mesajı alt çizgiden bahseder" "1" \
+	"$("$RGB" save '.gizli' 2>&1 | grep -c 'underscore')"
+
+# --- aynı turun mutasyon testinde kaçan üç boşluğu ---------------------------
+
+# read_color içindeki valid_rgb_triplet kontrolü silinince testin geri kalanı
+# hâlâ yeşildi: mevcut "bozuk multi_intensity" vakası yalnızca alan SAYISINA
+# bakıyordu. 3 alanlı ama aralık dışı bir değer ("999 0 0") ayrı bir vaka ister.
+reset_led
+printf '999 0 0\n' >"$TMP/led/multi_intensity"
+check_rc "aralık dışı multi_intensity reddedilir" 1 "$RGB" status
+
+# write_attr'ın "sudo yalnızca /sys/class/leds altında" kısıtı silinince de
+# testin geri kalanı yeşildi (rc yine 1 gelirdi, çünkü akış write_failed'e
+# düşer). Ayırt edici olan mesaj metni: kısıt varken 'write_outside_sysfs',
+# yokken düz 'write_failed' basılıyor — ikisi de farklı cümle.
+reset_led
+chmod 0444 "$TMP/led/multi_intensity"
+check_rc "yazılamayan sahte LED'de sudo denenmeden hata verir" 1 "$RGB" red
+check "hata mesajı sudo sınırını anlatır (sysfs dışı)" "1" \
+	"$("$RGB" red 2>&1 | grep -cF '/sys/class/leds')"
+chmod 0644 "$TMP/led/multi_intensity"
+
+# cmd_restore ham "${vals[*]}" yazınca da testin geri kalanı yeşildi: durum
+# dosyası baştan sıfırlıysa sysfs'e normalize edilmiş değer gitmeli.
+reset_led
+printf '08 09 10\n' >"$TMP/state/color"
+"$RGB" restore >/dev/null 2>&1
+check "restore baştaki sıfırları normalize eder" "8 9 10" \
+	"$(tr -d '\n' <"$TMP/led/multi_intensity")"
+
+reset_led
+
 # --- paketleme ---------------------------------------------------------------
 
 section "Paketleme"

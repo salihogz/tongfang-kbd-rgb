@@ -126,9 +126,24 @@ config_get() {
 		[[ $line == '#'* || $line != *=* ]] && continue
 		k=${line%%=*}
 		v=${line#*=}
+		# Satır sonu yorumunu at. Tuzağı kendi yardım metnimiz kuruyordu: usage_en
+		# 'lang=en        # or: tr, auto' diye örnek veriyor ve onu kopyalayıp 'en'i
+		# 'tr' yapan kullanıcının değeri 'tr        # or: en, auto' oluyordu — hiçbir
+		# desene uymadığı için sessizce İngilizce'ye düşüyor, kullanıcı da ayarın
+		# neden tutmadığını kodda arıyordu.
+		# '#' yalnızca boşlukla ÖNCELENDİĞİNDE yorum sayılıyor: koşulsuz kesmek
+		# ileride eklenecek 'color=#ff0000' gibi bir değeri sessizce boşaltırdı ve
+		# bu depoda hex renk her yerde geçiyor.
+		v=${v%%[[:space:]]#*}
 		# Baştaki/sondaki boşlukları kırp: elle yazılan 'lang = tr' de çalışsın.
 		k=${k#"${k%%[![:space:]]*}"}; k=${k%"${k##*[![:space:]]}"}
 		v=${v#"${v%%[![:space:]]*}"}; v=${v%"${v##*[![:space:]]}"}
+		# Tırnağı soy ve küçült: 'lang="tr"' (shell alışkanlığı) ve 'lang=TR' de
+		# sessizce İngilizce'ye düşüyordu — yorumla aynı sınıf hata, aynı sessizlik.
+		# Küçültme LC_ALL=C sayesinde ASCII: tr_TR locale'inde ${v,,} 'I' harfini
+		# 'ı' yapardı ve 'TR' hiçbir zaman 'tr' etmezdi.
+		[[ $v == \"*\" || $v == \'*\' ]] && v=${v:1:${#v}-2}
+		v=${v,,}
 		[[ $k == "$key" ]] && CONF_VAL=$v
 	# Yönlendirme sırası: stderr önce susturulmalı. Tersi olursa dosyayı açma
 	# hatası '2>/dev/null' devreye girmeden basılıyor — betiğin her yerindeki
@@ -187,10 +202,10 @@ msg_init() {
 		[multi_intensity_count]="multi_intensity holds %s values, %s expected ('%s')"
 		[multi_intensity_invalid]="invalid multi_intensity: '%s' (%s)"
 		[usage_profile]="usage: $PROG_FMT %s <profile-name>"
-		[invalid_profile_name]="invalid profile name: '%s' (must start with a letter/digit, may contain only letters/digits/._-)"
+		[invalid_profile_name]="invalid profile name: '%s' (must start with a letter, digit or underscore, may contain only letters/digits/._-)"
 		[rgb_range]='RGB values must be integers between 0 and 255 (given: %s %s %s)'
 		[color_unparsed]="could not parse color: '%s'. Run '$PROG_FMT list' for the color names."
-		[usage_brightness]="usage: $PROG_FMT brightness <0-100|max|min|+N|-N>"
+		[usage_brightness]="usage: $PROG_FMT brightness <0-100|max|min|off|+N|-N>"
 		[relative_range]="relative value must be a number between 0 and 100: '%s'"
 		[brightness_range]='brightness must be between 0 and 100 (given: %s)'
 		[brightness_result]='brightness: %s%% (%s/%s)'
@@ -217,7 +232,7 @@ msg_init() {
 		[profile_saved]="'%s' saved: %s"
 		[profile_missing_hint]="no such profile: %s  (list them with '$PROG_FMT list')"
 		[profile_corrupt]="profile is corrupt: '%s' — expected 'R G B [brightness]' in %s"
-		[profile_bri_invalid]="invalid brightness in profile: %s (expected 0-255 as the 4th field)"
+		[profile_bri_invalid]="invalid brightness in profile: %s (expected 0-%s as the 4th field)"
 		[profile_loaded]="'%s' loaded"
 		[profile_missing]='no such profile: %s'
 		[profile_delete_failed]='could not delete the profile: %s'
@@ -252,10 +267,10 @@ msg_init() {
 		[multi_intensity_count]="multi_intensity %s değer içeriyor, %s bekleniyordu ('%s')"
 		[multi_intensity_invalid]="multi_intensity geçersiz: '%s' (%s)"
 		[usage_profile]="kullanım: $PROG_FMT %s <profil-adı>"
-		[invalid_profile_name]="geçersiz profil adı: '%s' (harf/rakam ile başlamalı, sadece harf/rakam/._- içerebilir)"
+		[invalid_profile_name]="geçersiz profil adı: '%s' (harf/rakam/alt çizgi ile başlamalı, sadece harf/rakam/._- içerebilir)"
 		[rgb_range]='RGB değerleri 0-255 arası tam sayı olmalı (verilen: %s %s %s)'
 		[color_unparsed]="renk anlaşılamadı: '%s'. '$PROG_FMT list' ile renk adlarına bak."
-		[usage_brightness]="kullanım: $PROG_FMT brightness <0-100|max|min|+N|-N>"
+		[usage_brightness]="kullanım: $PROG_FMT brightness <0-100|max|min|off|+N|-N>"
 		[relative_range]="göreli değer 0-100 arası sayı olmalı: '%s'"
 		[brightness_range]='parlaklık 0-100 arası olmalı (verilen: %s)'
 		[brightness_result]='parlaklık: %%%s (%s/%s)'
@@ -282,7 +297,7 @@ msg_init() {
 		[profile_saved]="'%s' kaydedildi: %s"
 		[profile_missing_hint]="profil yok: %s  ('$PROG_FMT list' ile bak)"
 		[profile_corrupt]="profil bozuk: '%s' — %s içinde 'R G B [parlaklık]' bekleniyordu"
-		[profile_bri_invalid]="profildeki parlaklık geçersiz: %s (4. alan 0-255 olmalı)"
+		[profile_bri_invalid]="profildeki parlaklık geçersiz: %s (4. alan 0-%s olmalı)"
 		[profile_loaded]="'%s' yüklendi"
 		[profile_missing]='profil yok: %s'
 		[profile_delete_failed]='profil silinemedi: %s'
@@ -324,16 +339,23 @@ say() { t "$@"; printf '%s\n' "$MSG_OUT"; }
 led_init() {
 	[[ -e "$LED/multi_intensity" ]] || die led_missing "$LED"
 
-	{ read -r LED_MAX <"$LED/max_brightness"; } 2>/dev/null \
-		|| die max_bri_unreadable "$LED/max_brightness"
+	# 'read' sondaki newline yoksa 1 döner AMA değeri okumuştur. Dönüş kodunu hata
+	# saymak, newline'sız yazılmış bir sysfs düğümünde (regresyon paketinin sahte
+	# ağacı, bazı sürücüler) "okunamadı" deyip ölmek demekti. Betiğin diğer üç
+	# okuma yolunda (config_get, cmd_load, cmd_restore) bu tuzak zaten ele alınmış;
+	# dördü de aynı kalıba geçti: dönüş kodunu yok say, İÇERİĞE bak.
+	LED_MAX=''
+	{ read -r LED_MAX <"$LED/max_brightness"; } 2>/dev/null || true
+	[[ -n $LED_MAX ]] || die max_bri_unreadable "$LED/max_brightness"
 	# 0 veya boş okunursa pct_of sıfıra bölme yapar; burada yakala.
 	# SC2015: "ikisi birden doğru değilse öl" — istenen bu, die geri dönmüyor.
 	# shellcheck disable=SC2015
 	[[ $LED_MAX =~ ^[0-9]+$ ]] && (( LED_MAX > 0 )) \
 		|| die max_bri_invalid "$LED_MAX"
 
-	{ read -r -a LED_IDX <"$LED/multi_index"; } 2>/dev/null \
-		|| die multi_index_unreadable "$LED/multi_index"
+	LED_IDX=()
+	{ read -r -a LED_IDX <"$LED/multi_index"; } 2>/dev/null || true
+	(( ${#LED_IDX[@]} > 0 )) || die multi_index_unreadable "$LED/multi_index"
 	(( ${#LED_IDX[@]} == 3 )) \
 		|| die channel_count "${#LED_IDX[@]}" "${LED_IDX[*]}"
 }
@@ -344,8 +366,9 @@ led_init() {
 # profile parlaklığı eksik "255 0 0 " yazıp "kaydedildi" diyordu. Tam olarak dosyanın
 # başındaki kuralın önlemek için var olduğu hata.
 cur_brightness() {
-	{ read -r CUR_BRI <"$LED/brightness"; } 2>/dev/null \
-		|| die bri_unreadable "$LED/brightness"
+	CUR_BRI=''
+	{ read -r CUR_BRI <"$LED/brightness"; } 2>/dev/null || true
+	[[ -n $CUR_BRI ]] || die bri_unreadable "$LED/brightness"
 	[[ $CUR_BRI =~ ^[0-9]+$ ]] || die bri_invalid "$CUR_BRI"
 }
 
@@ -399,8 +422,9 @@ order_channels() {
 # sysfs sırasındaki değerleri mantıksal "r g b" sırasına çevirir -> $CUR_RGB
 read_color() {
 	local vals r=0 g=0 b=0 i
-	{ read -r -a vals <"$LED/multi_intensity"; } 2>/dev/null \
-		|| die multi_intensity_unreadable "$LED/multi_intensity"
+	vals=()
+	{ read -r -a vals <"$LED/multi_intensity"; } 2>/dev/null || true
+	(( ${#vals[@]} > 0 )) || die multi_intensity_unreadable "$LED/multi_intensity"
 	for i in "${!LED_IDX[@]}"; do
 		case ${LED_IDX[i]} in
 			red)   r=${vals[i]:-0} ;;
@@ -500,6 +524,15 @@ parse_color() {
 to_hex() { printf -v HEX '#%02x%02x%02x' "$1" "$2" "$3"; }
 # LED_MAX led_init'te > 0 olarak doğrulanır, sıfıra bölme mümkün değil.
 pct_of() { PCT=$(( ($1 * 100 + LED_MAX / 2) / LED_MAX )); }
+
+# -> $SAFE_STR. Basılamayan karakterleri '?' yapar.
+# /var/lib/rgb 'video' grubuna yazılabilir (§5), yani oradaki dosyaların içeriği
+# güvenilmez veri. 'status' ve 'list' onu ham basıyordu: dosyaya OSC dizisi yazan bir
+# grup üyesi, 'rgb status' çalıştıran herkesin terminal başlığını değiştirebiliyordu
+# (\033]0;...\007 ile üretildi). 'status --json' aynı veriyi json_escape'ten
+# geçirdiği için tuzak yalnızca insan çıktısındaydı — asimetri de bulguydu.
+# LC_ALL=C sayesinde [:print:] ASCII 0x20-0x7E; sayı basan bu iki yolda kayıp yok.
+sanitize_out() { SAFE_STR=${1//[![:print:]]/\?}; }
 
 # --- eylemler ----------------------------------------------------------------
 
@@ -672,7 +705,7 @@ modules_loaded() {
 state_file_ok() { [[ -f $STATE_FILE && ! -L $STATE_FILE ]]; }
 
 cmd_status() {
-	local mods off_marker=''
+	local mods off_marker='' saved=''
 	read_color
 	cur_brightness
 	pct_of "$CUR_BRI"
@@ -692,7 +725,12 @@ cmd_status() {
 	say status_channels "${LED_IDX[*]}"
 	say status_modules "$mods"
 	if state_file_ok; then
-		say status_saved "$(<"$STATE_FILE")" "$STATE_FILE"
+		# Tüm dosyayı değil ilk satırı basıyoruz ve süzgeçten geçiriyoruz
+		# (gerekçe sanitize_out'ta). '$(<dosya)' hem alt kabuk açıyor hem de
+		# dosyanın tamamını çıktıya döküyordu.
+		{ read -r saved <"$STATE_FILE"; } 2>/dev/null || true
+		sanitize_out "$saved"
+		say status_saved "$SAFE_STR" "$STATE_FILE"
 	else
 		say status_saved_none
 	fi
@@ -783,10 +821,18 @@ cmd_status_json() {
 
 			json_escape "$name"
 			profiles_json+="$sep{\"name\":\"$JSON_STR\""
-			if valid_rgb_triplet "${vals[0]:-}" "${vals[1]:-}" "${vals[2]:-}"; then
+			# 4. alan VAR ama geçersizse profilin tamamını bozuk bildiriyoruz.
+			# Eskiden yalnızca "brightness":null yazıyorduk, ama o değer "alan yok"
+			# (yüklenebilir profil) anlamına da geliyor: arayüz profili sağlam
+			# gösteriyor, kullanıcı tıklıyor ve 'rgb load' rc=1 ile reddediyordu.
+			# Bozuk profil bildirimi için kurulmuş rgb:null sözleşmesinin parlaklık
+			# tarafında karşılığı yoktu — iki yol artık aynı şeyi söylüyor.
+			if [[ -n ${vals[3]:-} ]] && ! valid_brightness_raw "${vals[3]}"; then
+				profiles_json+=',"rgb":null,"brightness":null'
+			elif valid_rgb_triplet "${vals[0]:-}" "${vals[1]:-}" "${vals[2]:-}"; then
 				printf -v profiles_json '%s,"rgb":[%d,%d,%d]' "$profiles_json" \
 					"$((10#${vals[0]}))" "$((10#${vals[1]}))" "$((10#${vals[2]}))"
-				if [[ -n ${vals[3]:-} ]] && valid_brightness_raw "${vals[3]}"; then
+				if [[ -n ${vals[3]:-} ]]; then
 					printf -v profiles_json '%s,"brightness":%d' \
 						"$profiles_json" "$((10#${vals[3]}))"
 				else
@@ -843,7 +889,10 @@ cmd_list() {
 			for k in "${!vals[@]}"; do
 				[[ ${vals[k]} =~ ^[0-9]+$ ]] && vals[k]=$(( 10#${vals[k]} ))
 			done
-			printf '  %-14s %s\n' "${f##*/}" "${vals[*]}"
+			# Ad valid_profile_name'den geçti, ama İÇERİK elle yazılmış olabilir:
+			# süzgeç (bkz. sanitize_out) tam olarak bunun için.
+			sanitize_out "${vals[*]}"
+			printf '  %-14s %s\n' "${f##*/}" "$SAFE_STR"
 		done
 	else
 		say list_profiles_empty
@@ -894,11 +943,22 @@ cmd_load() {
 		|| die profile_corrupt "$name" "$PROFILE_DIR/$name"
 	if [[ -n ${vals[3]:-} ]]; then
 		valid_brightness_raw "${vals[3]}" \
-			|| die profile_bri_invalid "$PROFILE_DIR/$name"
+			|| die profile_bri_invalid "$PROFILE_DIR/$name" "$LED_MAX"
 	fi
 
-	apply_color "${vals[0]} ${vals[1]} ${vals[2]}" 0
-	[[ -n ${vals[3]:-} ]] && set_brightness_raw "${vals[3]}"
+	# Parlaklık alanı VARSA otomatik açmayı kapatıyoruz (ikinci argüman 0): parlaklığı
+	# zaten profil belirliyor, açma onun üstüne yazardı. Alan YOKSA normal davranış
+	# geçerli. Burada eskiden koşulsuz 0 vardı ve bu, yardım metninde iki istisnası
+	# sayılan otomatik açmanın belgelenmemiş üçüncü istisnasıydı: elle yazılmış 3
+	# alanlı bir profil sönük lambada yüklenince renk sysfs'e gidiyor, lamba
+	# açılmıyor, uyarı da yok — "'p' yüklendi" deyip rc=0 dönüyor ve klavyede hiçbir
+	# şey olmuyordu. ARCHITECTURE §3'teki "en sinsi tuzak"ın ta kendisi.
+	if [[ -n ${vals[3]:-} ]]; then
+		apply_color "${vals[0]} ${vals[1]} ${vals[2]}" 0
+		set_brightness_raw "${vals[3]}"
+	else
+		apply_color "${vals[0]} ${vals[1]} ${vals[2]}"
+	fi
 	say profile_loaded "$name"
 }
 
@@ -982,7 +1042,7 @@ COLOR
 BRIGHTNESS  (in sync with the GNOME slider — via UPower D-Bus)
   $PROG on | off               full on / off
   $PROG brightness 80          percent
-  $PROG brightness max|min
+  $PROG brightness max|min|off
   $PROG brightness +10 | -10   relative
 
 PROFILE
@@ -1036,7 +1096,7 @@ RENK
 PARLAKLIK  (GNOME kaydırıcısıyla senkron — UPower D-Bus üzerinden)
   $PROG on | off               tam aç / söndür
   $PROG brightness 80          yüzde
-  $PROG brightness max|min
+  $PROG brightness max|min|off
   $PROG brightness +10 | -10   göreli
 
 PROFİL
@@ -1096,15 +1156,17 @@ main() {
 	local cmd=${1-status}
 	case $cmd in
 		''|status)
-			led_init
 			# Fazladan argümanı sessizce yutmuyoruz: 'rgb status --jsonn' yazım
 			# hatasında kullanıcı insan çıktısı alıp neden JSON gelmediğini arıyordu.
+			#
+			# Doğrulama led_init'ten ÖNCE, çünkü sırası tersken bu dalın var oluş
+			# sebebi çalışmıyordu: LED yokken 'rgb status --jsonn' "LED bulunamadı"
+			# diyor, yazım hatası kayboluyordu. Diğer dallarda check_argc zaten
+			# led_init'ten önce koşuyor — bu dal tek istisnaydı.
 			(( $# <= 2 )) || die status_extra_arg "$3"
-			case ${2-} in
-				'')     cmd_status ;;
-				--json) cmd_status_json ;;
-				*)      die status_unknown_opt "$2" ;;
-			esac
+			[[ ${2-} == '' || ${2-} == --json ]] || die status_unknown_opt "$2"
+			led_init
+			if [[ ${2-} == --json ]]; then cmd_status_json; else cmd_status; fi
 			;;
 		help|-h|--help)  check_argc 1 "$@"; usage ;;
 		--version|-V)    check_argc 1 "$@"; printf '%s %s\n' "$PROG" "$VERSION" ;;
