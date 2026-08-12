@@ -103,7 +103,7 @@ dosyaya dokunmadan** durur, isteğe bağlı olanlar yalnızca uyarı üretir.
 ## Kurulum
 
 ```bash
-git clone <repo> linux_klavye && cd linux_klavye
+git clone https://github.com/salihogz/tongfang-kbd-rgb.git && cd tongfang-kbd-rgb
 sudo ./install.sh
 ```
 
