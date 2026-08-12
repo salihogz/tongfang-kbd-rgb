@@ -100,7 +100,12 @@ def read_config():
                     continue
                 key, value = line.split("=", 1)
                 conf[key.strip()] = value.strip()
-    except OSError:
+    # UnicodeDecodeError da OSError kadar gerçek: dosyada geçersiz bir UTF-8
+    # baytı (bin/rgb'nin sorunsuz okuduğu bir dosya — bash byte'larla çalışır,
+    # decode etmez) burada eskiden yakalanmıyordu ve uygulama pencere açmadan
+    # traceback ile ölüyordu. Docstring'in vaadi ("okuyamamak açmamak için
+    # sebep değil") ikisini de kapsamalı.
+    except (OSError, UnicodeDecodeError):
         pass
     return conf
 
@@ -119,7 +124,11 @@ def write_config(key, value):
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as fh:
             lines = fh.read().splitlines()
-    except OSError:
+    # Aynı korumasız çözümleme read_config'te de vardı: _on_theme_selected
+    # bozuk bayt içeren bir dosyada patlıyor, ayar sessizce kaydedilmiyor ve
+    # 'config_write_failed' toast'ı da hiç çıkmıyordu (çünkü hata write_config'in
+    # İÇİNDE, çağıranın yakalayabildiği yerin dışında oluyordu).
+    except (OSError, UnicodeDecodeError):
         lines = []
 
     out, replaced = [], False
@@ -503,8 +512,13 @@ class Cli:
         # Gerekçe spawn()'da.
         self._inflight = {}
         self._queued = {}
-        if not self.path:
-            raise CliError(_("rgb_not_found"))
+        # Burada RAISE ETMİYORUZ. Eskiden ediyordu: main() Cli()'ı Window
+        # kurulmadan ÖNCE çağırıyor, yani 'rgb' bulunamayınca uygulama hiç
+        # pencere açmadan stderr'e yazıp çıkıyordu. Masaüstü girdisinden
+        # (Terminal=false) açan kullanıcı ne pencere ne mesaj görüyordu — oysa
+        # 'rgb_not_found' zaten çevrili ve Gtk.Stack'te taşıyacak bir "error"
+        # sayfası zaten var. Hatayı run()/spawn()'a erteleyip Window.refresh()'in
+        # zaten yaptığı CliError -> hata sayfası yoluna düşmesini sağlıyoruz.
 
     def _env(self):
         """CLI'ı arayüzle aynı dile zorla.
@@ -532,6 +546,11 @@ class Cli:
         kullanıcı çubuğu en dibe çekip bırakınca klavye sönüyor, kalıcı kaydediliyor
         ve arayüz hiçbir şey söylemiyordu.
         """
+        # 'rgb' hiç bulunamadıysa hata burada doğar (__init__'te değil — bkz.
+        # yukarıdaki yorum). status() bunu çağırır, Window.refresh() de zaten
+        # CliError'ı yakalayıp hata sayfasına düşürüyor.
+        if not self.path:
+            raise CliError(_("rgb_not_found"))
         self.last_warning = ""
         try:
             p = subprocess.run(
@@ -588,6 +607,12 @@ class Cli:
         kendiliğinden değişmiş gibi görünüyor. Parlaklıkta daha kötü: orada
         arkadan gelen bir kalıcı çağrı yok, yanlış değer öylece kalıyor.
         """
+        # 'rgb' bulunamadıysa (bkz. run()'daki aynı kontrol) doğurmayı hiç
+        # denemiyoruz: Gio.SubprocessLauncher.spawnv de zaten patlardı, ama
+        # burada anlamlı bir mesajla önden kesmek daha temiz.
+        if not self.path:
+            on_error(_("rgb_not_found"))
+            return
         if key in self._inflight:
             self._queued[key] = (args, no_save, on_error)
             return
@@ -1230,7 +1255,7 @@ class Window(Adw.ApplicationWindow):
                 continue
             lbl = Gtk.Label(label=text)
             lbl.add_css_class("caption")
-            lbl.add_css_class("dim-label")
+            lbl.add_css_class("dimmed")
             bar_col.append(lbl)
         row.append(bar_col)
 
@@ -1247,7 +1272,7 @@ class Window(Adw.ApplicationWindow):
         self.hex_entry.add_controller(hex_focus)
 
         self.rgb_label = Gtk.Label(label="")
-        self.rgb_label.add_css_class("dim-label")
+        self.rgb_label.add_css_class("dimmed")
         self.rgb_label.add_css_class("numeric")
 
         readout = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -1272,7 +1297,7 @@ class Window(Adw.ApplicationWindow):
         # Başlangıç etiketi de katalogdan: ilk refresh()'e kadar görünen bu değer
         # sabit '%0' iken İngilizce pencerede bir an Türkçe biçim görünüyordu.
         self.bri_label = Gtk.Label(label=_("pct", 0), width_chars=5)
-        self.bri_label.add_css_class("dim-label")
+        self.bri_label.add_css_class("dimmed")
         self.bri_label.add_css_class("numeric")
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -1345,7 +1370,7 @@ class Window(Adw.ApplicationWindow):
 
         hint = Gtk.Label(label=_("save_hint"), xalign=0)
         hint.add_css_class("caption")
-        hint.add_css_class("dim-label")
+        hint.add_css_class("dimmed")
 
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         section.append(self._heading(_("profiles_heading")))
@@ -1609,7 +1634,17 @@ class Window(Adw.ApplicationWindow):
         dialog = Adw.PreferencesDialog()
         dialog.add(page)
         self._prefs = dialog
+        # Diyalog Esc'le ya da başlıktaki X ile kapanınca da self._prefs
+        # sıfırlanmalı. Eskiden yalnızca _rebuild sıfırlıyordu (force_close
+        # çağırarak): kullanıcı Esc'e basıp sonra dosyadan 'lang=' değiştirip
+        # menüden yeniden tıklarsa (do_activate -> _rebuild) had_prefs hâlâ
+        # True görünüyor, ölü diyaloğa force_close çağrılıyor ve _open_preferences
+        # tercihleri kendiliğinden geri açıyordu.
+        dialog.connect("closed", self._on_prefs_closed)
         dialog.present(self)
+
+    def _on_prefs_closed(self, _dialog):
+        self._prefs = None
 
     def _on_theme_selected(self, row, _param):
         name = THEMES[row.get_selected()]
@@ -1680,6 +1715,15 @@ class Window(Adw.ApplicationWindow):
             self._toast(str(e))
             return False
         warning = self.cli.last_warning
+        # refresh() senkron bir 'rgb status --json' okuyor. Parlaklık kaydırıcısı
+        # sürüklenirken kuyruktaki/uçan async yazım henüz sysfs'e inmemişse
+        # refresh() eski değeri okur, kaydırıcı görünürde geri sıçrar — ve
+        # UPower'ın gerçek değişiklik sinyali BRI_ECHO_GUARD_US penceresinde
+        # yutulduğu için kendiliğinden düzelmiyordu. settle yalnızca "color" için
+        # çağrılıyordu (drag bırakma, pencere kapanışı); _run HER eylemden
+        # (hazır renk, profil yükleme, ...) sonra çağrıldığı için "brightness"
+        # tarafının aynı sınıf yarışına da kapalı olmalı.
+        self.cli.settle("brightness")
         self.refresh()
         # refresh'ten SONRA: hata sayfasına düştüysek toast anlamsız olurdu, ama
         # normal durumda uyarı en son söylenen şey olsun.
@@ -1786,14 +1830,49 @@ class Window(Adw.ApplicationWindow):
             # close()'u ile kullanıcının kapatması çakışırsa) ve ölü bir kimlikle
             # ikinci signal_unsubscribe GLib critical basıyor.
             self._dbus_sub = 0
-        self.color_throttle.cancel()
-        self.bri_throttle.cancel()
+        # Throttle.cancel() bekleyen değeri sessizce atıyordu. Yukarıdaki blok
+        # yalnızca KLAVYE kaynaklı renk değişikliğini (KEY_COMMIT_MS) kapsıyor;
+        # fare hâlâ basılıyken ya da THROTTLE_MS'lik pencerede kapatma tuşuna
+        # basmak — rengin çarkta/çubukta ya da parlaklık kaydırıcısında — aynı
+        # kayba yol açıyordu. Parlaklıkta durum daha kötüydü: arkadan gelen bir
+        # kalıcı çağrı yoktu, yani donanım kullanıcının gördüğü son konumdan
+        # bir önceki THROTTLE_MS adımında kalıp öyle kalıyordu.
+        self._flush_throttle(
+            self.color_throttle,
+            "color",
+            lambda rgb: self.cli.run(*[str(c) for c in rgb]),
+        )
+        self._flush_throttle(
+            self.bri_throttle,
+            "brightness",
+            lambda pct: self.cli.run("brightness", str(pct)),
+        )
         return False
+
+    def _flush_throttle(self, throttle, key, apply_fn):
+        """Zamanlayıcıda bekleyen SON değeri, atmadan önce bir kez uygula.
+
+        `pending` yoksa (zaten bir _fire() ile işlenmiş ya da hiç sürüklenmemiş)
+        `apply_fn` hiç çağrılmıyor — bu da yukarıdaki klavye-kaynaklı yolun
+        (zaten kendi kalıcı yazımını yapmış) burada tekrar yazmasını önlüyor:
+        o yol zaten `throttle.cancel()` çağırdığı için `pending` orada `None`.
+        """
+        pending = throttle.pending
+        throttle.cancel()
+        if pending is None:
+            return
+        self.cli.settle(key)
+        try:
+            apply_fn(pending)
+        except CliError:
+            pass
 
 
 class Application(Adw.Application):
     def __init__(self, cli):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        # FLAGS_NONE, GLib 2.74'ten beri DEFAULT_FLAGS lehine deprecated (değer
+        # aynı, 0) — bkz. yukarıdaki 'FLAGS_NONE ile ikinci bir rgb-gui...' yorumu.
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.cli = cli
 
     def do_activate(self):
@@ -1830,15 +1909,15 @@ class Application(Adw.Application):
 
 def main():
     conf = read_config()
-    # Dil Cli()'dan ÖNCE: 'rgb bulunamadı' hatası da çevrilen metinlerden biri ve
-    # kullanıcının gördüğü ilk (bazen tek) mesaj olabiliyor.
+    # Dil, Cli() artık hata fırlatmasa da ÖNCE kalıyor: 'rgb bulunamadı' hatası
+    # hâlâ çevrilen metinlerden biri ve kullanıcının hata sayfasında göreceği
+    # ilk (bazen tek) mesaj olabiliyor.
     set_language(resolve_language(conf))
-    try:
-        cli = Cli()
-    except CliError as e:
-        print("rgb-gui: %s" % e, file=sys.stderr)
-        return 1
-    return Application(cli).run(sys.argv)
+    # Cli() artık CliError fırlatmıyor (bkz. Cli.__init__'teki gerekçe): 'rgb'
+    # bulunamadığında burada sessizce çıkmak yerine normal pencere açılıyor ve
+    # ilk refresh() hata sayfasına düşüyor — masaüstü girdisinden (Terminal=false)
+    # başlatan kullanıcı da bir şey görüyor.
+    return Application(Cli()).run(sys.argv)
 
 
 if __name__ == "__main__":

@@ -749,6 +749,161 @@ print("2 eksen" if "210" in t and "80" in t else t)')"
 	done
 	check "CLI ve arayüz aynı dile varır" "" "$mismatch"
 	rm -f "$TMP/config/config"
+
+	# --- Tur B: dış inceleme bulguları (gui/rgb-gui) -------------------------
+	#
+	# 10 Ağustos 2026 denetiminin arayüz bulguları. Gerekçe kodda ilgili
+	# satırın yanında; buradaki yorumlar hangi vakanın neyi koruduğunu anlatır.
+
+	# Hata 1-2: read_config/write_config yalnızca OSError yakalıyordu.
+	# Yapılandırmada geçersiz bir UTF-8 baytı (bin/rgb bayt düzeyinde çalıştığı
+	# için sorunsuz okuyor) UnicodeDecodeError fırlatıp arayüzü pencere açmadan
+	# traceback ile öldürüyordu.
+	printf 'lang=tr\n\xff\xfe bozuk bayt\n' >"$TMP/config/config"
+	check "read_config bozuk UTF-8'de çökmez" "dict" \
+		"$(gui_py 'print(type(g.read_config()).__name__)')"
+	check "write_config bozuk UTF-8'li dosyada çökmez" "True" \
+		"$(gui_py 'print(g.write_config("theme", "dark"))')"
+	rm -f "$TMP/config/config"
+
+	# Risk 1: self._prefs diyalog Esc/X ile kapanınca sıfırlanmıyordu (yalnızca
+	# _rebuild'in force_close'u sıfırlıyordu). Esc -> dosyadan dil değiştir ->
+	# yeniden başlat: _rebuild had_prefs=True görüp ölü diyaloğa force_close
+	# yapıyor ve Tercihler kendiliğinden açılıyordu.
+	check "_open_preferences diyalog kapanışını dinliyor" "var" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.Window._open_preferences)
+print("var" if "_on_prefs_closed" in src else "yok")')"
+	check "_on_prefs_closed self._prefs'i sıfırlıyor" "var" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.Window._on_prefs_closed)
+print("var" if "self._prefs = None" in src else "yok")')"
+
+	# Risk 2: _run()/refresh() settle("brightness") çağırmıyordu; settle yalnızca
+	# "color" için kullanılıyordu. Parlaklığı sürükleyip 500 ms içinde bir hazır
+	# renge tıklamak kaydırıcıyı eski değere geri sıçratıyordu (refresh() henüz
+	# sysfs'e inmemiş bir async yazımdan ÖNCEki durumu okuyordu).
+	check "_run parlaklığı da settle ediyor" "var" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.Window._run)
+print("var" if "settle(\"brightness\")" in src else "yok")')"
+
+	# Risk 3: _on_close bekleyen RENK kaydını boşaltıyordu ama parlaklıkta
+	# yalnızca cancel() çağırıyordu; Throttle.cancel() pending'i sessizce atar.
+	# _flush_throttle'ı gerçek Throttle + gerçek Cli ile, sahte bir 'self' ile
+	# çağırıp davranışı uçtan uca sınıyoruz (yalnızca kaynak taraması değil).
+	rm -f "$TMP/gui/log" 2>/dev/null; mkdir -p "$TMP/gui"
+	check "_flush_throttle bekleyen son değeri atmadan uygular" "4,5,6 pending=yok" \
+		"$(RGB_BIN=$RGB gui_py 'c = g.Cli()
+t = g.Throttle(10_000, lambda v: None)
+t.push((1, 2, 3))
+t.push((4, 5, 6))
+class FakeSelf:
+    def __init__(self, cli):
+        self.cli = cli
+applied = []
+g.Window._flush_throttle(FakeSelf(c), t, "color", applied.append)
+print("%s pending=%s" % (",".join(map(str, applied[0])), "var" if t.pending is not None else "yok"))')"
+	# Bekleyen değer YOKSA (zaten _fire ile işlendi ya da hiç sürüklenmedi)
+	# apply_fn hiç çağrılmamalı — aksi halde klavye-kaynaklı commit ile çift
+	# yazım riski doğardı (bkz. _on_close'daki gerekçe).
+	check "_flush_throttle bekleyen yokken apply_fn çağırmaz" "0" \
+		"$(RGB_BIN=$RGB gui_py 'c = g.Cli()
+t = g.Throttle(10_000, lambda v: None)
+t.push((1, 2, 3))
+class FakeSelf:
+    def __init__(self, cli):
+        self.cli = cli
+applied = []
+g.Window._flush_throttle(FakeSelf(c), t, "color", applied.append)
+print(len(applied))')"
+	check "_on_close iki throttle'ı da flush ediyor" "2" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.Window._on_close)
+print(src.count("_flush_throttle"))')"
+
+	# Risk 4: Cli() başarısızlığı __init__'te fırlatılıyordu; main() Window
+	# kurulmadan önce çöküyordu. Masaüstü girdisinden (Terminal=false) açan
+	# kullanıcı ne pencere ne mesaj görüyordu — oysa 'rgb_not_found' çevrili ve
+	# Gtk.Stack'te taşıyacak bir "error" sayfası zaten var. Hata artık run()/
+	# spawn()'a ertelendi ki Window.refresh() zaten bildiği yoldan hata
+	# sayfasına düşsün.
+	check "Cli() bulunamayan komutta artık fırlatmıyor" "path_yok raises_status" \
+		"$(gui_py 'orig = g.os.access
+g.os.access = lambda *a, **k: False
+c = g.Cli()
+g.os.access = orig
+out = "path_yok" if c.path is None else "path_var"
+try:
+    c.status()
+    out += " NO_RAISE_BUG"
+except g.CliError:
+    out += " raises_status"
+print(out)')"
+	check "main() Cli()'ı artık try/except ile sarmıyor" "yok" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.main)
+print("var" if "except CliError" in src else "yok")')"
+
+	# --- aynı turun mutasyon testinde kaçan beş boşluğu ----------------------
+
+	# spawn'ın RGB_NO_SAVE'i iki dalda kurması: mevcut vaka METNE bakıyordu
+	# ('"1" if no_save else "0"' deseni), davranışa değil. Burada gerçek bir alt
+	# süreç (fake rgb) ortam değişkenini kendisi okuyup günlüğe yazıyor.
+	cat >"$TMP/gui/rgb_env" <<-'FAKE'
+		#!/usr/bin/env bash
+		printf '%s\n' "$RGB_NO_SAVE" >>"$GUI_LOG"
+		exit 0
+	FAKE
+	chmod 755 "$TMP/gui/rgb_env"
+	rm -f "$TMP/gui/log"
+	check "spawn no_save=True ortamda RGB_NO_SAVE=1 kurar" "1" \
+		"$(GUI_LOG=$TMP/gui/log RGB_BIN=$TMP/gui/rgb_env gui_py 'from gi.repository import GLib
+import os
+c = g.Cli()
+loop = GLib.MainLoop()
+c.spawn(["x"], no_save=True, on_error=lambda m: None, key="a")
+GLib.timeout_add(300, lambda: (loop.quit(), False)[1])
+loop.run()
+print(open(os.environ["GUI_LOG"]).read().strip())')"
+	rm -f "$TMP/gui/log"
+	check "spawn no_save=False ortamda RGB_NO_SAVE=0 kurar" "0" \
+		"$(GUI_LOG=$TMP/gui/log RGB_BIN=$TMP/gui/rgb_env gui_py 'from gi.repository import GLib
+import os
+c = g.Cli()
+loop = GLib.MainLoop()
+c.spawn(["x"], no_save=False, on_error=lambda m: None, key="a")
+GLib.timeout_add(300, lambda: (loop.quit(), False)[1])
+loop.run()
+print(open(os.environ["GUI_LOG"]).read().strip())')"
+
+	# _norm_lang'dan 'tr.' öneki düşerse test düşmüyordu — dil matrisinde
+	# 'LANG=tr.UTF-8' hiç yoktu.
+	check "_norm_lang 'tr.UTF-8' önekini tanır" "tr" \
+		"$(gui_py 'print(g._norm_lang("tr.UTF-8"))')"
+	check "_norm_lang salt 'tr' ile başlamak yetmez ('trabzon')" "en" \
+		"$(gui_py 'print(g._norm_lang("trabzon"))')"
+
+	# compose_tone açık tarafta doygunluğu düşürmeyi bırakırsa test düşmüyordu:
+	# compose(h, 1.0, +0.5) çarkın ham rengini vermemeli.
+	check "compose_tone açık tarafta doygunluğu düşürür" "farkli" \
+		"$(gui_py 'raw = g.hsv_to_rgb255(0.5, 1.0, 1.0)
+lit = g.compose_tone(0.5, 1.0, 0.5)
+print("farkli" if lit != raw else "ayni")')"
+
+	# write_config atomikliği (tmp + os.replace) kalkarsa test düşmüyordu: tam
+	# o anda çalışan bir 'rgb' yarım yazılmış dosyayı okuyabilirdi.
+	check "write_config atomik yazıyor (tmp + os.replace)" "var" \
+		"$(gui_py 'import inspect
+src = inspect.getsource(g.write_config)
+print("var" if "os.replace" in src and ".tmp" in src else "yok")')"
+
+	# parse_hex kısa hex'te '#' zorunluluğunu bırakırsa test düşmüyordu — aynı
+	# kuralın CLI tarafında testi zaten var ("çıplak 3 hane reddedilir").
+	check "parse_hex '#'süz kısa hex'i reddeder" "None" \
+		"$(gui_py 'print(g.parse_hex("abc"))')"
+	check "parse_hex '#'lü kısa hex'i kabul eder" "(170, 187, 204)" \
+		"$(gui_py 'print(g.parse_hex("#abc"))')"
 fi
 
 reset_led
