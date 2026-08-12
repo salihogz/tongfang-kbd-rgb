@@ -309,4 +309,38 @@ id -nG | grep video           # boşsa: sudo usermod -aG video $USER, sonra yeni
 sudo udevadm trigger --subsystem-match=leds --action=change
 ```
 
+**GNOME'un parlaklık kaydırıcısı klavyeyle senkron değil**
+
+```bash
+gdbus call --system --dest org.freedesktop.UPower \
+  --object-path /org/freedesktop/UPower/KbdBacklight \
+  --method org.freedesktop.UPower.KbdBacklight.GetBrightness
+```
+
+Hata veriyorsa UPower servisi çalışmıyor demektir (`systemctl status upower`) — bu
+durumda `rgb brightness` sysfs'e doğrudan yazmaya düşer, GNOME kaydırıcısı bunu
+görmez. GNOME dışında bir masaüstü (KDE, Sway, ...) kullanıyorsan zaten UPower'ın
+klavye kaydırıcı entegrasyonu yok; `rgb brightness` yine çalışır, sadece senkron
+edilecek bir kaydırıcı yoktur.
+
+**Boot ya da uyanma sonrası renk eskisine dönüyor**
+
+```bash
+systemctl status rgb-restore.service    # boot
+systemctl status rgb-resume.service     # uyku sonrası
+journalctl -u rgb-restore.service -u rgb-resume.service -b
+```
+
+`inactive`/`disabled` görüyorsan `sudo ./install.sh`'ı tekrar çalıştır (idempotent).
+Journal'da hata yoksa ve renk yine de eskiyse `rgb status` ile `/var/lib/rgb/color`
+içindeki değerin beklediğinle aynı olduğunu doğrula — servis dosyadakini doğru
+yazıyor, dosyadaki yanlışsa sorun kayıt anında (`rgb <renk>` çalıştığında).
+
+**Arayüz açılmıyor ya da "JSON döndürmedi" hatası veriyor**
+
+`gui/rgb-gui`, `bin/rgb`'yi `PATH` üzerinden çağırıyor. En sık sebep ikisinin
+senkron olmaması: kaynak dosyada değişiklik yapıp kurulumu tazelemeden (`sudo
+./install.sh`) denemek, `/usr/local/bin/rgb`'yi eski bırakır. `rgb status --json`
+komutunu elle çalıştırıp geçerli JSON döndüğünü doğrula.
+
 Detaylı donanım/sürücü analizi için: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
