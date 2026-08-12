@@ -26,11 +26,22 @@ readonly LED=/sys/class/leds/rgb:kbd_backlight
 
 systemctl disable --now rgb-restore.service rgb-resume.service 2>/dev/null || true
 rm -f /etc/systemd/system/rgb-restore.service /etc/systemd/system/rgb-resume.service
-systemctl daemon-reload
+# '|| true' eksikti: install.sh'ın aynı çağrıyı koruduğu yerin asimetrisiydi.
+# chroot/konteyner gibi systemd'nin çalışmadığı bir ortamda bu satır 'set -e' ile
+# betiği ÖLDÜRÜYORDU — geriye ünite dosyaları silinmiş ama udev kuralı, ikililer,
+# .desktop, doküman ve LED izinlerini geri alan chown/chmod (aşağıda) hiç
+# çalışmamış bir sistem kalıyordu. Kullanıcı "kaldırdım" sanıp root'suz yazma
+# erişimini açık bırakıyordu.
+systemctl daemon-reload \
+	|| echo "UYARI: 'systemctl daemon-reload' başarısız — devam ediliyor" >&2
 
 rm -f /etc/udev/rules.d/99-rgb-kbd-backlight.rules \
       /etc/udev/rules.d/99-z-rgb-kbd-backlight.rules
-udevadm control --reload
+# Aynı gerekçe: kural dosyası zaten silindi, 'udevadm control --reload'un
+# başarısız olması kalan adımları (izin geri alma, ikili/doküman silme) iptal
+# etmemeli — en kötü ihtimalle kural bir sonraki boot'ta düşer.
+udevadm control --reload \
+	|| echo "UYARI: 'udevadm control --reload' başarısız — devam ediliyor" >&2
 
 # Kuralı silmek çalışan sistemdeki izinleri geri almıyor: LED dosyaları bir sonraki
 # boot'a kadar 'video' grubuna yazılabilir kalıyordu. Kaldırma, kurulumun açtığı
@@ -42,7 +53,13 @@ for attr in brightness multi_intensity; do
 done
 
 rm -f /usr/local/bin/rgb /usr/local/bin/rgb-gui
-rm -f /usr/share/applications/dev.salih.RgbKbd.desktop
+# Güncel yol /usr/local/share/applications (prefix tutarlılığı için oraya
+# taşındı). /usr/share/applications'daki eskisi de siliniyor: önceki bir
+# kurulumdan kalmış olabilir, kaldırma bunu arkada bırakmamalı.
+rm -f /usr/local/share/applications/dev.salih.RgbKbd.desktop \
+      /usr/share/applications/dev.salih.RgbKbd.desktop
+command -v update-desktop-database >/dev/null 2>&1 \
+	&& update-desktop-database -q /usr/local/share/applications 2>/dev/null || true
 command -v update-desktop-database >/dev/null 2>&1 \
 	&& update-desktop-database -q /usr/share/applications 2>/dev/null || true
 rm -rf /usr/local/share/doc/rgb

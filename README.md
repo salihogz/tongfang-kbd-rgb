@@ -33,6 +33,12 @@ machine, whatever the badge says. If it does not, nothing here will help you, an
 the reason is almost certainly that your backlight is a different device class —
 see "When you do *not* need this" below.
 
+`install.sh` itself targets **Arch/CachyOS** — its dependency check and its advice
+for missing packages both assume `pacman`. The driver chain above is distro-agnostic,
+but on a non-Arch system you'll need to install the equivalent packages yourself
+(`tuxedo-drivers-dkms`, and for the optional GUI: `python-gobject`, `python-cairo`,
+`gtk4`, `libadwaita`) before running `install.sh`.
+
 ## When you need this
 
 Symptoms this tool exists to fix, in the order people usually hit them:
@@ -76,8 +82,8 @@ rejected: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 Tongfang GM5TG0O tabanlı laptopların (Monster Abra A5 V17.3 ve akrabaları) klavye RGB
 aydınlatmasını Linux'ta kontrol eden küçük bir CLI — ve isteğe bağlı bir GTK4 arayüzü.
 CLI paket bağımlılığı istemez: bash, udev, systemd. (Çalışırken yalnızca coreutils'ten
-`sort`/`od`/`tr`/`mkdir`/`chmod`/`rm`/`sleep` ve — varsa — glib'in `gdbus`'ını kullanır. `gdbus` yoksa parlaklık
-sysfs'e yazılarak ayarlanır, sadece GNOME kaydırıcısı senkron kalmaz.)
+`sort`/`od`/`tr`/`mkdir`/`chmod`/`rm`/`sleep`/`cat`/`tee` ve — varsa — glib'in `gdbus`'ını kullanır.
+`gdbus` yoksa parlaklık sysfs'e yazılarak ayarlanır, sadece GNOME kaydırıcısı senkron kalmaz.)
 
 Kernel'in `/sys/class/leds/rgb:kbd_backlight` arayüzünü kullanır; ACPI/EC register'larına
 doğrudan dokunmaz.
@@ -94,7 +100,7 @@ dosyaya dokunmadan** durur, isteğe bağlı olanlar yalnızca uyarı üretir.
 
 | Bağımlılık | Paket | Eksikse |
 |---|---|---|
-| `install`, `getent`, `modprobe`, `systemctl`, `udevadm` | `coreutils` `glibc` `kmod` `systemd` | **kurulum durur** |
+| `install`, `getent`, `grep`, `modprobe`, `systemctl`, `udevadm` | `coreutils` `glibc` `grep` `kmod` `systemd` | **kurulum durur** |
 | `gdbus` | `glib2` | parlaklık UPower yerine sysfs'e yazılır, GNOME kaydırıcısı gerçeklikten kopar |
 | `python-gobject` `python-cairo` `gtk4` `libadwaita` | aynı adlar | arayüz (`rgb-gui`) açılmaz — CLI tam çalışır |
 | `runuser` | `util-linux` | kurulum sonrası kendi kendine test atlanır |
@@ -113,7 +119,7 @@ Kurulum şunları yapar:
 |---|---|
 | `/usr/local/bin/rgb` | CLI |
 | `/usr/local/bin/rgb-gui` | GTK4 arayüzü |
-| `/usr/share/applications/dev.salih.RgbKbd.desktop` | uygulama menüsünde "Klavye RGB" / "Keyboard RGB" |
+| `/usr/local/share/applications/dev.salih.RgbKbd.desktop` | uygulama menüsünde "Klavye RGB" / "Keyboard RGB" |
 | `/etc/udev/rules.d/99-z-rgb-kbd-backlight.rules` | sudo'suz erişim + boot tetikleyici |
 | `/etc/systemd/system/rgb-restore.service` | boot'ta rengi geri yükler |
 | `/etc/systemd/system/rgb-resume.service` | uykudan uyanınca rengi geri yükler |
@@ -223,7 +229,7 @@ terminalden `rgb-gui`.
   (`255 128 128` gibi soluk bir kırmızıyı hiçbir parlaklık ayarı üretemez).
 - Çarkı sürüklerken klavye canlı takip eder. Ara adımlar diske yazılmaz; kalıcı kayıt
   yalnızca fareyi bıraktığında olur.
-- Fare şart değil: Tab ile çarka ya da koyuluk çubuğuna geç, ok tuşlarıyla ayarla
+- Fare şart değil: Tab ile çarka ya da ton çubuğuna geç, ok tuşlarıyla ayarla
   (Shift ile büyük adım). Çarkta sol/sağ ton, yukarı/aşağı doygunluk.
 - Arayüz sysfs'e kendisi yazmaz, her eylemde `rgb` komutunu çalıştırır. Bu yüzden
   CLI'daki doğrulama ve kurallar arayüzde de aynen geçerlidir.

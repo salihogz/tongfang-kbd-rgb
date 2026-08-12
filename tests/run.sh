@@ -1205,6 +1205,34 @@ for p in "${INSTALLED[@]}"; do
 done
 check "README kurulum tablosu kurulan her dosyayı sayıyor" "" "$missing_readme"
 
+# Yukarıdaki üç kontrol de TEK YÖNLÜ: INSTALLED install.sh'ın KENDİSİNDEN çıkıyor,
+# yani install.sh'taki bir 'install -D...' satırı (ör. README'yi kuran satır)
+# silinirse INSTALLED'dan da düşer ve hiçbir şey bunu yakalamaz — kontrol edilen
+# liste ile referans aynı kaynaktan geliyor. Ters yön: README'nin KENDİ tablosundaki
+# her satırın install.sh'ta karşılığı var mı, install.sh'a hiç bakmadan README'den
+# çıkarılan bağımsız bir listeyle.
+# shellcheck disable=SC2016
+mapfile -t README_PATHS < <(
+	awk '/^\| Yol \| Ne \|$/{f=1;next} f && /^\|---/{next} f && !/^\|/{f=0} f' \
+		"$SRC/README.md" | grep -oE '`/[^`]+`' | tr -d '`'
+)
+check_rc "README kurulum tablosu boş dönmedi" 0 test "${#README_PATHS[@]}" -gt 0
+missing_install=""
+for p in "${README_PATHS[@]}"; do
+	# İki istisna, ikisi de INSTALLED'ın kapsamı dışında ama README'de doğru
+	# şekilde listeleniyor: sondaki '/' bir dizin demek ('install -d
+	# /var/lib/rgb'), INSTALLED yalnızca 'install -Dm...' (dosya) satırlarını
+	# kapsıyor. clevo_wmi.conf ise 'ensure_modules_load' ile düz yönlendirmeyle
+	# ('printf > dosya') yazılıyor, 'install' hiç çağrılmıyor.
+	[[ $p == */ ]] && continue
+	[[ $p == /etc/modules-load.d/clevo_wmi.conf ]] && continue
+	found=""
+	for i in "${INSTALLED[@]}"; do [[ $i == "$p" ]] && { found=1; break; }; done
+	[[ -n $found ]] || missing_install+="$p "
+done
+check "README'deki her yolun install.sh'ta gerçek bir 'install -D' satırı var" \
+	"" "$missing_install"
+
 # ~/.config/rgb --purge ile bile silinmiyor (kullanıcı tercihi, makine durumu
 # değil). Bu karar doğru ama sessizdi: --purge'ü 'her şeyi temizle' sanan kullanıcı
 # yeniden kurunca arayüzün eski dilde açılmasının sebebini kodda arıyordu. Karar
@@ -1273,7 +1301,7 @@ check_rc "bağımlılıklar tamken geçiyor" 0 run_deps "$PATH"
 # Boş PATH: 'command -v' hiçbirini bulamaz. Kabuk yerleşiği olmayan her komut
 # eksik sayılmalı ve çıkış kodu 1 olmalı.
 check_rc "eksik zorunlu bağımlılıkta duruyor" 1 run_deps /nonexistent
-check "eksik komutlar tek tek adlandırılıyor" "5" \
+check "eksik komutlar tek tek adlandırılıyor" "6" \
 	"$(run_deps /nonexistent 2>&1 | grep -c '^  - ')"
 check "eksik bağımlılık paket adını söylüyor" "1" \
 	"$(run_deps /nonexistent 2>&1 | grep -cF 'systemctl  (systemd)')"
@@ -1285,7 +1313,7 @@ check "durma mesajı yarım kurulum olmadığını söylüyor" "1" \
 # İsteğe bağlı olanlar DURDURMAMALI. Ayrım bilerek: arayüzü hiç istemeyip
 # yalnızca CLI kullanan biri, python-gobject yok diye kurulumdan olmamalı.
 DEPT="$TMP/deps"; mkdir -p "$DEPT"
-for c in install getent modprobe systemctl udevadm; do
+for c in install getent grep modprobe systemctl udevadm; do
 	printf '#!/bin/sh\nexit 0\n' >"$DEPT/$c"; chmod 755 "$DEPT/$c"
 done
 check_rc "isteğe bağlı bağımlılık eksikken kurulum sürüyor" 0 run_deps "$DEPT"
@@ -1309,6 +1337,61 @@ check "check_deps ilk yazma adımından önce" "önce" \
 	        !w && /^[[:space:]]*(install -D|modprobe |ensure_modules_load |rm -f \/etc|systemctl enable)/ { w = NR }
 	        END { print (d && w && d < w) ? "önce" : "sonra (check_deps=" d " ilk yazma=" w ")" }' \
 		"$SRC/install.sh")"
+
+# --- Tur C: dış inceleme bulguları (paketleme) --------------------------------
+#
+# 10 Ağustos 2026 denetiminin install/uninstall/systemd/udev bulguları. install.sh
+# ve uninstall.sh root istiyor, gerçek koşumları bu paket içinde taklit edilemiyor
+# (ensure_modules_load/check_deps gibi fonksiyonlar hariç — onlar zaten yukarıda
+# çıkarılıp sahte PATH ile koşuluyor) — o yüzden kalanı kaynak taraması.
+
+section "Tur C: dış inceleme bulguları"
+
+# Yarım durum bırakan çıkışlar: 'daemon-reload'/'control --reload' korumasızdı,
+# set -e ile betiği ortasında öldürüyordu. uninstall.sh'ta bu, ünite dosyaları
+# silinmiş ama udev kuralı / izinler / ikililer hiç dokunulmamış bir "kaldırdım"
+# bırakıyordu; install.sh'ta udev kuralı (üniteden SONRA kuruluyor) hiç
+# kurulmadan kalıyordu.
+check_rc "uninstall.sh daemon-reload'ı korumasız bırakmıyor" 1 \
+	grep -qxF 'systemctl daemon-reload' "$SRC/uninstall.sh"
+check_rc "uninstall.sh udevadm control --reload'ı korumasız bırakmıyor" 1 \
+	grep -qxF 'udevadm control --reload' "$SRC/uninstall.sh"
+check_rc "install.sh systemctl daemon-reload'ı korumasız bırakmıyor" 1 \
+	grep -qxF 'systemctl daemon-reload' "$SRC/install.sh"
+check_rc "install.sh systemctl enable'ı korumasız bırakmıyor" 1 \
+	grep -qxF 'systemctl enable rgb-restore.service rgb-resume.service >/dev/null' \
+	"$SRC/install.sh"
+
+# 'grep' DEP_REQUIRED'da yoktu: ensure_modules_load'un 'grep -qxE'si sessizce
+# başarısız olup elif dalına düşüyor ve zaten var olan clevo_wmi satırını tekrar
+# ekliyordu — idempotanlık listede olmayan bir komuta bağlıydı.
+check "grep artık zorunlu bağımlılıklar arasında" "1" \
+	"$(run_deps /nonexistent 2>&1 | grep -cF 'grep  (grep)')"
+
+# .desktop dosyası /usr/share/applications'tan /usr/local/share/applications'a
+# taşındı: ikililer zaten /usr/local/bin'de, öneki (prefix) tutarlı tutmak ve
+# dağıtımın paket yöneticisiyle çakışma riskini kapatmak için. Kaldırma her iki
+# yolu da temizlemeli — eski bir kurulumdan kalmış olabilir.
+check_rc "install.sh .desktop'ı /usr/local/share/applications'a kuruyor" 0 \
+	grep -qF '/usr/local/share/applications/dev.salih.RgbKbd.desktop' "$SRC/install.sh"
+check_rc "uninstall.sh yeni .desktop yolunu siliyor" 0 \
+	grep -qF '/usr/local/share/applications/dev.salih.RgbKbd.desktop' "$SRC/uninstall.sh"
+check_rc "uninstall.sh eski .desktop yolunu da siliyor" 0 \
+	grep -qF '/usr/share/applications/dev.salih.RgbKbd.desktop' "$SRC/uninstall.sh"
+
+# --- aynı turun mutasyon testinde kaçan üç boşluğu ----------------------------
+
+# 3775 -> 0775 (setgid+sticky gider) hiçbir testi düşürmüyordu. ARCHITECTURE.md
+# §5 "dört savunmanın dördü de tests/run.sh'ta" diyor — sticky bit maddesinin
+# kendi testi olmadan bu yalandı.
+check_rc "install.sh /var/lib/rgb'yi setgid+sticky (3775) ile kuruyor" 0 \
+	grep -qE 'install -d -o root -g video -m 3775 ' "$SRC/install.sh"
+
+# Eski '99-rgb-*.rules' temizliği silinince test düşmüyordu: iki kopya kalırsa
+# (bkz. udev kuralının kendi yorumu) chgrp iki kez çalışır, hangisi geçerli
+# belirsizleşir.
+check_rc "install.sh eski udev kural adını temizliyor" 0 \
+	grep -qF 'rm -f /etc/udev/rules.d/99-rgb-kbd-backlight.rules' "$SRC/install.sh"
 
 # --- statik çözümleme --------------------------------------------------------
 

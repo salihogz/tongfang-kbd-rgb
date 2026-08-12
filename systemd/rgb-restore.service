@@ -35,6 +35,16 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
+# Dört ucuz ek: hedef dosyanın sahibi zaten root ('rw-' sahip bitleri UID eşleşince
+# hiçbir capability istemeden yazmaya yetiyor — chmod 0664, chgrp video §5), yani
+# CapabilityBoundingSet'i boşaltmak yazma yolunu kesmiyor. Diğer üçü de bu tek-satır
+# tek-yazma işiyle hiç kesişmiyor. YUKARIDAKİ SET 'systemd-run' ile CANLI test
+# edildi, bu dördü henüz edilmedi — kurulumdan sonra doğrulanmalı:
+#   sudo systemctl start rgb-restore.service && systemctl status rgb-restore.service
+CapabilityBoundingSet=
+ProtectProc=invisible
+ProcSubset=pid
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

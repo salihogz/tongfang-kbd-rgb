@@ -291,8 +291,10 @@ Alternatif, doğrulamayı ve kanal sırasını Python'da tekrar yazmaktı. Redde
 "sysfs'e yazmadan önce her şeyi doğrula" kuralı — bunların hepsi `bin/rgb`'de ve
 ikinci bir uygulama yazılsaydı zamanla ayrışırlardı. CLI'da düzeltilen bir hata
 arayüzde yaşamaya devam ederdi. Süreç başlatma maliyeti ölçüldü: `rgb 255 0 0`
-2.1 ms, `rgb status --json` 2.7 ms. Sürüklemedeki 66 ms'lik adım aralığının çok
-altında, yani insan hızında görünmez.
+~2.7 ms, `rgb status --json` ~2.7 ms (200 çağrılık ortalama, 12 Ağustos 2026,
+bu makinede — birkaç onluk ms'lik sapma sistem yüküne göre normal, sayı ölçek
+göstermek için, kesin değer için değil). Sürüklemedeki 66 ms'lik adım aralığının
+çok altında, yani insan hızında görünmez.
 
 ### Durum okuma neden JSON
 
@@ -357,7 +359,8 @@ Hepsini tek kuyruğa koymak renk önizlemesinin parlaklığı bekletmesi demekti
 farklı dosyalar, aralarında sıralanacak bir şey yok.
 
 `settle`'ın bedeli bırakma anında bir `rgb` çalışması kadar bloklama (ölçülen
-2,1 ms), yani insan hızında görünmez. Beklememenin bedeli yukarıdaki `t=143`.
+~2,7 ms — yukarıdaki §7 girişindeki ölçümle aynı kaynak), yani insan hızında
+görünmez. Beklememenin bedeli yukarıdaki `t=143`.
 
 ### Ton çubuğu neden HSV "value" değil
 
@@ -395,7 +398,7 @@ Geriye tek bir "ne kadar parlak" kontrolü kalıyor — "Lamba parlaklığı" �
 
 ### Çark ve çubuk klavyeyle de kullanılır
 
-`ColorWheel` ve `ValueBar` özel `Gtk.DrawingArea`'lar; GTK bunlara varsayılan olarak
+`ColorWheel` ve `ToneBar` özel `Gtk.DrawingArea`'lar; GTK bunlara varsayılan olarak
 odak vermiyor ve ekran okuyucuya "generic" görünüyorlar. İkisi de `focusable`,
 `AccessibleRole.SLIDER` ve `EventControllerKey` ile donatıldı (ok tuşları adım,
 Shift ile büyük adım). Aksi halde uygulamanın ana kontrolü fare olmadan hiç

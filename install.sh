@@ -5,7 +5,7 @@
 # Kurduğu şeyler:
 #   /usr/local/bin/rgb                            CLI
 #   /usr/local/bin/rgb-gui                        GTK4 arayüzü
-#   /usr/share/applications/dev.salih.RgbKbd.desktop  uygulama menüsü girdisi
+#   /usr/local/share/applications/dev.salih.RgbKbd.desktop  uygulama menüsü girdisi
 #   /etc/udev/rules.d/99-z-rgb-kbd-backlight.rules  sudo'suz erişim + boot tetikleyici
 #   /etc/systemd/system/rgb-{restore,resume}.service  boot ve uyanma sonrası renk
 #   /var/lib/rgb/                                 kayıtlı renk ve profiller
@@ -41,6 +41,7 @@ say() { printf '  %s\n' "$*"; }
 readonly DEP_REQUIRED=(
 	"install:coreutils"
 	"getent:glibc"
+	"grep:grep"
 	"modprobe:kmod"
 	"systemctl:systemd"
 	"udevadm:systemd"
@@ -149,11 +150,16 @@ say "/usr/local/bin/rgb"
 
 echo "==> Arayüz"
 install -Dm755 "$SRC/gui/rgb-gui" /usr/local/bin/rgb-gui
+# /usr/local/share altında: ikililer zaten /usr/local/bin'de, /usr/share'e koymak
+# öneki (prefix) bölerdi ve orası dağıtımın paket yöneticisine ait — bu depodan
+# gelen bir dosyanın gelecekte bir pacman paketiyle çakışıp ezilme riski var.
+# /usr/local/share zaten XDG_DATA_DIRS'te (bu makinede doğrulandı), yani menü
+# girdisi aynı şekilde görünüyor.
 install -Dm644 "$SRC/gui/dev.salih.RgbKbd.desktop" \
-	/usr/share/applications/dev.salih.RgbKbd.desktop
+	/usr/local/share/applications/dev.salih.RgbKbd.desktop
 # Menü girdisi anında görünsün; yoksa bir sonraki oturuma kadar bekliyor.
 command -v update-desktop-database >/dev/null 2>&1 \
-	&& update-desktop-database -q /usr/share/applications 2>/dev/null || true
+	&& update-desktop-database -q /usr/local/share/applications 2>/dev/null || true
 say "/usr/local/bin/rgb-gui + uygulama menüsü girdisi"
 # Arayüzün bağımlılık uyarısı buradaydı, artık en başta (check_deps): eksikliği
 # kurulum bittikten sonra söylemek, kullanıcıya "Kurulum tamam" ile açılmayan bir
@@ -189,9 +195,20 @@ echo "==> systemd üniteleri"
 install -Dm644 "$SRC/systemd/rgb-restore.service" /etc/systemd/system/rgb-restore.service
 install -Dm644 "$SRC/systemd/rgb-resume.service"  /etc/systemd/system/rgb-resume.service
 install -Dm644 "$SRC/README.md" /usr/local/share/doc/rgb/README.md
-systemctl daemon-reload
-systemctl enable rgb-restore.service rgb-resume.service >/dev/null
-say "rgb-restore.service ve rgb-resume.service etkin"
+# Korumasızdı: chroot/konteyner gibi systemd'nin çalışmadığı bir ortamda
+# 'systemctl daemon-reload' 'set -e' ile betiği burada öldürüyordu — geriye CLI +
+# arayüz + ünite DOSYALARI kurulmuş ama udev kuralı (aşağıda, üniteden SONRA
+# kuruluyor) hiç kurulmamış bir sistem kalıyordu: ne root'suz erişim ne boot
+# tetikleyici. Aşağıdaki udev adımları zaten aynı 'best effort' ilkesiyle yazılı;
+# bu ikisi de aynı ilkeye uymalı.
+if systemctl daemon-reload \
+		&& systemctl enable rgb-restore.service rgb-resume.service >/dev/null; then
+	say "rgb-restore.service ve rgb-resume.service etkin"
+else
+	say "UYARI: systemd ünitesi etkinleştirilemedi (chroot/konteyner olabilir)."
+	say "       udev kuralı yine de kurulacak. Elle etkinleştirmek için:"
+	say "       systemctl enable --now rgb-restore.service rgb-resume.service"
+fi
 
 echo "==> udev kuralı"
 # systemd ünitelerinden SONRA kuruluyor, bilerek: kural ENV{SYSTEMD_WANTS} ile

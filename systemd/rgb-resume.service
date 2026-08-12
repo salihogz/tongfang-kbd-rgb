@@ -23,6 +23,12 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
+# Dört ucuz ek: gerekçe rgb-restore.service'teki yorumla birebir aynı. Canlı
+# doğrulama uyanma sonrası journalctl -u rgb-resume.service -b ile yapılmalı.
+CapabilityBoundingSet=
+ProtectProc=invisible
+ProcSubset=pid
+UMask=0077
 
 [Install]
 WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
