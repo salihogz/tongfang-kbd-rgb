@@ -209,17 +209,7 @@ her zaman İngilizce, arayüz onu ayrıştırıyor.
 Uygulama menüsünde **Klavye RGB** (İngilizce oturumda **Keyboard RGB**),
 terminalden `rgb-gui`.
 
-```
-┌─ Klavye RGB ───────────── ⟳ ☰ ┐
-│   ton + doygunluk çarkı  │ açık  │
-│                          │ ▬ton▬ │
-│                          │ koyu  │
-│   #ff7b1e     255 123 30      │
-│   Lamba parlaklığı ──●── %70  │
-│   Hazır renkler  ■■■■■■■■  🎲 │
-│   Profiller: gaming / gece    │
-└───────────────────────────────┘
-```
+![Klavye RGB arayüzü — ton/doygunluk çarkı, ton çubuğu, lamba parlaklığı, hazır renkler ve profiller](docs/screenshot.png)
 
 - **Çark** tonu ve doygunluğu seçer. Yanındaki **ton çubuğu** o rengin açık/koyu
   tonunu verir: tam ortası çarkın seçtiği renk, yukarısı beyaza doğru (daha soluk),
