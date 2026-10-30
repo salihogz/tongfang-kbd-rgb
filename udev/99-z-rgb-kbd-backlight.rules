@@ -19,9 +19,13 @@
 # sessizce hiç tetiklenmezdi. '-z-' ile en sona geçiyoruz; artık kendi başımıza
 # doğruyuz, başkasının kuralının bizi onarmasına bağlı değiliz.
 
+# chgrp/chmod yolları '/bin/...': Arch, Fedora ve güncel Debian/Ubuntu'da /bin -> /usr/bin
+# bağlantısı olduğundan ikisi de çalışır; birleştirilmemiş (merged-usr olmayan) eski
+# Debian/Ubuntu'da komut yalnızca /bin altındadır. '/usr/bin/...' orada kuralı sessizce
+# hiçbir şey yapmaz hâle getirirdi: LED root'ta kalır, kullanıcı sudo'suz yazamazdı.
 ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="rgb:kbd_backlight", \
-  RUN+="/usr/bin/chgrp video /sys%p/brightness /sys%p/multi_intensity", \
-  RUN+="/usr/bin/chmod 0664 /sys%p/brightness /sys%p/multi_intensity"
+  RUN+="/bin/chgrp video /sys%p/brightness /sys%p/multi_intensity", \
+  RUN+="/bin/chmod 0664 /sys%p/brightness /sys%p/multi_intensity"
 
 # LED belirdiği anda kayıtlı rengi uygula. Servisi zamanlayıcıyla tahmin etmek
 # yerine cihazın kendisine bağlamak yarış durumunu ortadan kaldırıyor.

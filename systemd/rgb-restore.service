@@ -39,7 +39,8 @@ SystemCallArchitectures=native
 # hiçbir capability istemeden yazmaya yetiyor — chmod 0664, chgrp video §5), yani
 # CapabilityBoundingSet'i boşaltmak yazma yolunu kesmiyor. Diğer üçü de bu tek-satır
 # tek-yazma işiyle hiç kesişmiyor. YUKARIDAKİ SET 'systemd-run' ile CANLI test
-# edildi, bu dördü henüz edilmedi — kurulumdan sonra doğrulanmalı:
+# edildi; dördü de gerçek bir boot'ta (udev SYSTEMD_WANTS ile) çalıştırıldı, ünite
+# status=0/SUCCESS ile bitti ve rengi geri yükledi. Elle denemek için:
 #   sudo systemctl start rgb-restore.service && systemctl status rgb-restore.service
 CapabilityBoundingSet=
 ProtectProc=invisible

@@ -33,6 +33,12 @@ import cairo  # noqa: E402
 
 APP_ID = "dev.salih.RgbKbd"
 
+# Adw.AlertDialog ve Adw.PreferencesDialog libadwaita 1.5'te geldi (Adw.ToolbarView
+# 1.4'te). Sürüm pini yalnızca "1" olduğundan 1.2'li bir sistemde (Debian 12, Ubuntu
+# 22.04, RHEL 9) uygulama ilk pencerede çıplak bir AttributeError ile düşüyordu ve
+# .desktop girdisi Terminal=false olduğundan menüden açan kullanıcı hiçbir şey görmüyordu.
+MIN_ADW_MINOR = 5
+
 # Sürükleme sırasında saniyede ~15 komut. Gözle sürekli görünüyor ama süreç seli
 # olmuyor; daha sık çalıştırınca sysfs yazımları sıraya girip gecikme birikiyor.
 THROTTLE_MS = 66
@@ -249,6 +255,8 @@ TEXTS = {
         "prefs": "Preferences",
         "led_not_found": "Keyboard LED not found",
         "retry": "Try again",
+        "adw_too_old": "Keyboard RGB needs libadwaita 1.5 or newer (found 1.%d).\n"
+        "The 'rgb' command-line tool works without it.",
         "rgb_not_found": "'rgb' command not found or not executable.\n"
         "Has it been installed?  ->  sudo ./install.sh",
         "exec_failed": "could not run '%s': %s",
@@ -317,6 +325,8 @@ TEXTS = {
         "prefs": "Tercihler",
         "led_not_found": "Klavye LED'i bulunamadı",
         "retry": "Tekrar dene",
+        "adw_too_old": "Klavye RGB için libadwaita 1.5 veya yenisi gerekir (bulunan: 1.%d).\n"
+        "'rgb' komut satırı aracı bunsuz çalışır.",
         "rgb_not_found": "'rgb' komutu bulunamadı veya çalıştırılabilir değil.\n"
         "Kurulum yapıldı mı?  ->  sudo ./install.sh",
         "exec_failed": "'%s' çalıştırılamadı: %s",
@@ -1909,6 +1919,16 @@ class Application(Adw.Application):
 
 def main():
     conf = read_config()
+    if Adw.get_minor_version() < MIN_ADW_MINOR:
+        set_language(resolve_language(conf))
+        msg = _("adw_too_old", Adw.get_minor_version())
+        sys.stderr.write(msg + "\n")
+        # Menüden açıldıysa stderr kimsenin görmediği yere gidiyor; elde varsa
+        # masaüstü bildirimiyle de söyle. Yoksa sessizce düşmek yerine en azından
+        # journal'da iz kalır.
+        if not sys.stderr.isatty() and shutil.which("notify-send"):
+            subprocess.run(["notify-send", _("app_title"), msg], check=False)
+        return 1
     # Dil, Cli() artık hata fırlatmasa da ÖNCE kalıyor: 'rgb bulunamadı' hatası
     # hâlâ çevrilen metinlerden biri ve kullanıcının hata sayfasında göreceği
     # ilk (bazen tek) mesaj olabiliyor.

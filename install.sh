@@ -29,6 +29,10 @@ readonly LED=/sys/class/leds/rgb:kbd_backlight
 
 (( EUID == 0 )) || { echo "Root gerekli:  sudo $0" >&2; exit 1; }
 
+# Debian/Ubuntu'da düz 'su' ile root olunca PATH'te /sbin ve /usr/sbin yok; modprobe,
+# udevadm gibi zorunlu komutlar orada duruyor ve "eksik" diye raporlanırdı.
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+
 say() { printf '  %s\n' "$*"; }
 
 # Bağımlılıklar iki sınıf ve ayrım bilerek yapılıyor: eksikliği kurulumu
@@ -37,7 +41,8 @@ say() { printf '  %s\n' "$*"; }
 # istemeyip yalnızca CLI kullanan birini engellerdi.
 #
 # Biçim:  komut:paket[:eksikse ne olur]
-# Paket adları Arch/CachyOS'a göre; depo zaten o platformu hedefliyor.
+# Paket adları Arch'ın adlarıdır ve yalnızca komutu tanıtmak içindir; kurulum satırı
+# (arayüz bağımlılıkları) dağıtıma göre check_deps içinde /etc/os-release'ten seçilir.
 readonly DEP_REQUIRED=(
 	"install:coreutils"
 	"getent:glibc"
@@ -76,6 +81,25 @@ check_deps() {
 			|| say "UYARI: '$cmd' yok ($pkg) — $why"
 	done
 
+	# Arayüz bağımlılıklarının paket adları dağıtımdan dağıtıma değişiyor; ID/ID_LIKE'a
+	# bakıp o dağıtımın gerçek komutunu söylüyoruz. Tanınmayan dağıtımda uydurma bir
+	# paket adı vermektense ne gerektiğini düz yazıyoruz.
+	local gui_hint os_ids
+	# shellcheck disable=SC1091  # sistem dosyası, depoda yok
+	os_ids=$(. /etc/os-release 2>/dev/null; printf ' %s %s ' "${ID-}" "${ID_LIKE-}")
+	case $os_ids in
+		*" arch "*|*" cachyos "*|*" manjaro "*)
+			gui_hint="sudo pacman -S python-gobject python-cairo gtk4 libadwaita" ;;
+		*" debian "*|*" ubuntu "*)
+			gui_hint="sudo apt install python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-4.0 gir1.2-adw-1" ;;
+		*" fedora "*|*" rhel "*)
+			gui_hint="sudo dnf install python3-gobject python3-cairo gtk4 libadwaita" ;;
+		*" suse "*|*" opensuse "*)
+			gui_hint="sudo zypper install python3-gobject python3-gobject-cairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1" ;;
+		*)
+			gui_hint="PyGObject, pycairo, GTK 4 ve libadwaita'yı dağıtımının paket yöneticisiyle kur" ;;
+	esac
+
 	# Arayüz PyGObject'e bağlı. Bu kontrol eskiden arayüz KURULDUKTAN sonra
 	# yapılıyordu: eksikse kullanıcı "Kurulum tamam" mesajıyla açılmayan bir menü
 	# girdisini birlikte alıyor ve sebebini kodda arıyordu. Yine durdurmuyoruz —
@@ -83,9 +107,11 @@ check_deps() {
 	if ! command -v python3 >/dev/null 2>&1; then
 		say "UYARI: python3 yok — arayüz (rgb-gui) açılmaz, CLI çalışır"
 	elif ! python3 -c 'import gi, cairo
-gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")' 2>/dev/null; then
-		say "UYARI: arayüzün bağımlılıkları eksik — rgb-gui açılmaz, CLI çalışır"
-		say "       kur:  sudo pacman -S python-gobject python-cairo gtk4 libadwaita"
+gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
+from gi.repository import Adw
+raise SystemExit(Adw.get_minor_version() < 5)' 2>/dev/null; then
+		say "UYARI: arayüzün bağımlılıkları eksik ya da libadwaita 1.5'ten eski — rgb-gui açılmaz, CLI çalışır"
+		say "       kur:  $gui_hint"
 	fi
 	return 0
 }
@@ -108,7 +134,7 @@ getent group video >/dev/null \
 
 if ! lsmod | grep -q '^clevo_wmi'; then
 	say "clevo_wmi yüklü değil, yükleniyor..."
-	modprobe clevo_wmi || { echo "HATA: modprobe clevo_wmi başarısız. tuxedo-drivers-dkms kurulu mu?" >&2; exit 1; }
+	modprobe clevo_wmi || { echo "HATA: modprobe clevo_wmi başarısız. TUXEDO sürücüleri (tuxedo-drivers / tuxedo-drivers-dkms) ve çekirdek başlıkları kurulu mu? Bkz. README, 'Gereksinimler'." >&2; exit 1; }
 fi
 
 # LED, modprobe'dan hemen sonra belirmeyebilir; sysfs düğümü asenkron oluşuyor.
@@ -153,8 +179,9 @@ install -Dm755 "$SRC/gui/rgb-gui" /usr/local/bin/rgb-gui
 # /usr/local/share altında: ikililer zaten /usr/local/bin'de, /usr/share'e koymak
 # öneki (prefix) bölerdi ve orası dağıtımın paket yöneticisine ait — bu depodan
 # gelen bir dosyanın gelecekte bir pacman paketiyle çakışıp ezilme riski var.
-# /usr/local/share zaten XDG_DATA_DIRS'te (bu makinede doğrulandı), yani menü
-# girdisi aynı şekilde görünüyor.
+# /usr/local/share, XDG spesifikasyonunun varsayılan XDG_DATA_DIRS'inde (Arch'ta
+# doğrulandı; oturumu bunu ezen bir dağıtımda menü girdisi görünmeyebilir — CLI ve
+# 'rgb-gui' komutu yine çalışır).
 install -Dm644 "$SRC/gui/dev.salih.RgbKbd.desktop" \
 	/usr/local/share/applications/dev.salih.RgbKbd.desktop
 # Menü girdisi anında görünsün; yoksa bir sonraki oturuma kadar bekliyor.

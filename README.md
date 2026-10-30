@@ -33,11 +33,35 @@ machine, whatever the badge says. If it does not, nothing here will help you, an
 the reason is almost certainly that your backlight is a different device class —
 see "When you do *not* need this" below.
 
-`install.sh` itself targets **Arch/CachyOS** — its dependency check and its advice
-for missing packages both assume `pacman`. The driver chain above is distro-agnostic,
-but on a non-Arch system you'll need to install the equivalent packages yourself
-(`tuxedo-drivers-dkms`, and for the optional GUI: `python-gobject`, `python-cairo`,
-`gtk4`, `libadwaita`) before running `install.sh`.
+### Distributions
+
+Developed and tested on **Arch/CachyOS**. `install.sh` is written to work on any
+**systemd-based** distribution (it needs `systemctl`, `udevadm`, `modprobe`) and its
+missing-dependency hints are chosen from `/etc/os-release` for Arch, Debian/Ubuntu,
+Fedora/RHEL and openSUSE families. Everything below the driver is plain bash,
+udev and systemd, so the distribution only matters for two things — getting the
+kernel driver, and (optionally) the GUI libraries:
+
+| Family | Driver (`clevo_wmi`) | GUI packages |
+|---|---|---|
+| Arch / CachyOS / Manjaro | `tuxedo-drivers-dkms` (AUR) | `python-gobject python-cairo gtk4 libadwaita` |
+| Debian / Ubuntu / Mint | `tuxedo-drivers` from the TUXEDO repository, or build from source | `python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-4.0 gir1.2-adw-1` |
+| Fedora / RHEL | `tuxedo-drivers` from the TUXEDO repository, or build from source | `python3-gobject python3-cairo gtk4 libadwaita` |
+| openSUSE | `tuxedo-drivers` from the TUXEDO repository, or build from source | `python3-gobject python3-gobject-cairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1` |
+
+The driver is out-of-tree (it is **not** in the mainline kernel), so you also need
+your kernel headers for DKMS. Sources, build instructions and per-distribution
+packages: <https://github.com/tuxedocomputers/tuxedo-drivers>. Only Arch/CachyOS
+has been run end to end by the author; reports from other distributions are welcome.
+
+**GUI requirement:** libadwaita **1.5 or newer** (GTK 4.14+) — i.e. Ubuntu 24.04+,
+Debian 13+, Fedora 40+, openSUSE Tumbleweed or current Arch. On older releases
+(Debian 12, Ubuntu 22.04, RHEL 9, Leap 15.6) `rgb-gui` exits with a clear message;
+the `rgb` CLI has no such requirement and works everywhere.
+
+**Not supported:** non-systemd systems (Alpine, Void, Artix/Devuan with OpenRC or
+runit). The `rgb` CLI itself still works there by hand, but boot/resume colour
+restore relies on systemd units and the install script will not run.
 
 ## When you need this
 
@@ -90,7 +114,11 @@ doğrudan dokunmaz.
 
 ## Gereksinimler
 
-- `tuxedo-drivers-dkms` (AUR) kurulu olmalı
+- TUXEDO sürücüleri kurulu olmalı: Arch'ta `tuxedo-drivers-dkms` (AUR), diğer dağıtımlarda
+  `tuxedo-drivers` (paketler ve kaynak: <https://github.com/tuxedocomputers/tuxedo-drivers>;
+  DKMS için çekirdek başlıkları da gerekir). Dağıtıma göre tablo yukarıdaki İngilizce
+  bölümde (*Distributions*).
+- systemd tabanlı bir dağıtım (`systemctl`, `udevadm`)
 - `clevo_wmi` modülü yüklenebilmeli — **RGB'nin görünmemesinin bir numaralı sebebi budur**
 - Kullanıcı `video` grubunda olmalı (kurulum kontrol eder)
 
@@ -102,7 +130,7 @@ dosyaya dokunmadan** durur, isteğe bağlı olanlar yalnızca uyarı üretir.
 |---|---|---|
 | `install`, `getent`, `grep`, `modprobe`, `systemctl`, `udevadm` | `coreutils` `glibc` `grep` `kmod` `systemd` | **kurulum durur** |
 | `gdbus` | `glib2` | parlaklık UPower yerine sysfs'e yazılır, GNOME kaydırıcısı gerçeklikten kopar |
-| `python-gobject` `python-cairo` `gtk4` `libadwaita` | aynı adlar | arayüz (`rgb-gui`) açılmaz — CLI tam çalışır |
+| PyGObject, pycairo, GTK 4, libadwaita | Arch adları: `python-gobject` `python-cairo` `gtk4` `libadwaita` (diğer dağıtımlar için yukarıdaki tablo; `install.sh` doğru satırı kendisi yazar) | arayüz (`rgb-gui`) açılmaz — CLI tam çalışır |
 | `runuser` | `util-linux` | kurulum sonrası kendi kendine test atlanır |
 | `update-desktop-database` | `desktop-file-utils` | menü girdisi bir sonraki oturuma kadar görünmeyebilir |
 

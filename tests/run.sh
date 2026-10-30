@@ -559,9 +559,19 @@ exec(sys.argv[2])
 '
 gui_py() { python3 -c "$GUI_RUN" "$SRC/gui/rgb-gui" "$1"; }
 
-if ! python3 -c 'import gi; gi.require_version("Adw","1")' 2>/dev/null; then
+if ! python3 -c 'import gi; gi.require_version("Adw","1")
+from gi.repository import Adw
+raise SystemExit(Adw.get_minor_version() < 5)' 2>/dev/null; then
 	printf '  \033[33m—\033[0m python-gobject/libadwaita yok, arayüz testleri atlandı\n'
 else
+	# libadwaita 1.5'ten eskiyse uygulama pencere kurulmadan temiz bir mesajla çıkmalı;
+	# eskiden Adw.ToolbarView'da çıplak AttributeError ile düşüyordu. notify-send
+	# gerçekten çağrılmasın diye shutil.which susturuluyor.
+	check "eski libadwaita'da arayüz mesajla çıkıyor (rc 1)" "1" \
+		"$(RGB_LANG=en gui_py 'import sys; sys.stderr = sys.stdout; g.Adw.get_minor_version = lambda: 2; g.shutil.which = lambda c: None; print(g.main())' 2>&1 | tail -1)"
+	check "eski libadwaita mesajı sürümü söylüyor" "1" \
+		"$(RGB_LANG=en gui_py 'import sys; sys.stderr = sys.stdout; g.Adw.get_minor_version = lambda: 2; g.shutil.which = lambda c: None; g.main()' 2>&1 | grep -c 'found 1.2')"
+
 	check "arayüz katalogları aynı anahtarları taşır" "[]" \
 		"$(gui_py 'print(sorted(set(g.TEXTS["en"]) ^ set(g.TEXTS["tr"])))')"
 
