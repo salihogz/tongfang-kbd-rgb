@@ -2,9 +2,11 @@
 
 Guidance for Claude Code (claude.ai/code) when working in this repository.
 
-## Read this first
+## Mimari: `docs/ARCHITECTURE.md`
 
-@docs/ARCHITECTURE.md
+Kendiliğinden yüklenmez. Davranış değiştirmeden ya da bir şeyi "sadeleştirmeden" önce ilgili
+bölümü oku: donanım/sysfs §1-3, parlaklık ve renk sahipliği §4, izin/udev/systemd/uyku §5,
+elenmiş yollar §6, arayüz §7, dil ve tema §8. Yazım düzeltmesi gibi küçük işlerde gerekmez.
 
 That file is the single source of truth for how the hardware chain works, which layer
 owns what, and which design decisions must not be "simplified" away. It is written for
