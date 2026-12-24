@@ -352,7 +352,8 @@ gelen bir kalıcı çağrı yok, ters dönen sıra yanlış değeri **kalıcı**
 |---|---|---|
 | kuyruk | `Throttle` | saniyede en fazla 15 çağrı, aradakiler atılır |
 | süreç | `Cli.spawn(..., key=)` | anahtar başına **tek uçan süreç**; uçarken gelen değer bekler, bekleyenin üzerine yazılır |
-| bırakma | `Cli.settle(key)` | kalıcı yazımdan önce uçanı bekler, bekleyeni atar |
+| bırakma | `Cli.settle(key)` | kalıcı yazımdan önce uçanı bekler, bekleyeni kuyruktan alıp döndürür |
+| yeni eylem | `Window._flush_pending()` | profil/hazır renk komutundan **önce** bekleyen klavye rengini ve parlaklığı uygular |
 
 `key` aynı sysfs değerini yazanları grupluyor (`"color"` / `"brightness"`).
 Hepsini tek kuyruğa koymak renk önizlemesinin parlaklığı bekletmesi demekti —

@@ -859,7 +859,7 @@ cmd_status_json() {
 }
 
 cmd_list() {
-	local names=() vals=() n i=0 f k
+	local names=() vals=() n i=0 f k shown=0
 	mapfile -t names < <(printf '%s\n' "${!COLORS[@]}" | sort)
 
 	say list_colors_header
@@ -893,10 +893,12 @@ cmd_list() {
 			# süzgeç (bkz. sanitize_out) tam olarak bunun için.
 			sanitize_out "${vals[*]}"
 			printf '  %-14s %s\n' "${f##*/}" "$SAFE_STR"
+			shown=1
 		done
-	else
-		say list_profiles_empty
 	fi
+	# 'else' değil sayaç: dizinde yalnızca yukarıda süzülen dosyalar varsa başlık
+	# basılıp altı boş kalıyordu.
+	(( shown )) || say list_profiles_empty
 	return 0
 }
 
@@ -1011,9 +1013,9 @@ random_vivid() {
 	# Tek 'local' satırında zincirleme atama yapılamaz: h, seg hesaplanırken henüz yok.
 	local h seg off
 	# $RANDOM süreç başına zamandan tohumlanıyor; arka arkaya çalıştırılan üç 'rgb random'
-	# birbirine yakın tonlar veriyordu. Entropiyi çekirdekten al.
-	h=$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -dc '0-9')
-	[[ $h =~ ^[0-9]+$ ]] || h=$RANDOM
+	# birbirine yakın tonlar veriyordu. $SRANDOM (bash 5.1+) entropiyi çekirdekten
+	# alıyor; 'od | tr' ile aynı işi üç süreç doğurmadan yapıyor.
+	h=${SRANDOM:-$RANDOM}
 	h=$(( h % 1530 )); seg=$(( h / 255 )); off=$(( h % 255 ))
 	case $seg in
 		0) printf -v PARSED '255 %d 0' "$off" ;;

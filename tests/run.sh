@@ -115,7 +115,7 @@ check "geçersiz renk sysfs'e yazmaz" "10 20 30" "$(tr -d '\n' <"$TMP/led/multi_
 section "Locale (tr_TR)"
 # LC_COLLATE=C yetmiyordu: LC_ALL tüm LC_* değişkenlerini ezer. tr_TR collation'da
 # [A-Za-z0-9] aralığından 'i'/'I' düşüyor, 'white' ve 'gaming' reddediliyordu.
-if locale -a 2>/dev/null | grep -qi '^tr_TR'; then
+if grep -qi '^tr_TR' < <(locale -a 2>/dev/null); then
 	reset_led
 	check "tr_TR'de 'white' çalışır" "255 255 255" \
 		"$(LC_ALL=tr_TR.UTF-8 "$RGB" white >/dev/null 2>&1; tr -d '\n' <"$TMP/led/multi_intensity")"
@@ -198,7 +198,7 @@ reset_led
 # 0 0 0 sessizce kabul edilirse klavye kapkaranlık ama status '%100' der.
 reset_led
 check "0 0 0 uyarı basar" "uyarı-var" \
-	"$( "$RGB" 0 0 0 2>&1 >/dev/null | grep -q '0 0 0' && echo uyarı-var || echo uyarı-yok )"
+	"$( grep -q '0 0 0' < <("$RGB" 0 0 0 2>&1 >/dev/null) && echo uyarı-var || echo uyarı-yok )"
 
 # Siyahta otomatik açma yapmak lambayı 255'e çekip GNOME kaydırıcısını %100'e
 # atlatıyordu — kullanıcı sönük klavyeye bakarken sistem "tam parlaklık" diyordu.
@@ -792,11 +792,8 @@ print("var" if "self._prefs = None" in src else "yok")')"
 	# Risk 2: _run()/refresh() settle("brightness") çağırmıyordu; settle yalnızca
 	# "color" için kullanılıyordu. Parlaklığı sürükleyip 500 ms içinde bir hazır
 	# renge tıklamak kaydırıcıyı eski değere geri sıçratıyordu (refresh() henüz
-	# sysfs'e inmemiş bir async yazımdan ÖNCEki durumu okuyordu).
-	check "_run parlaklığı da settle ediyor" "var" \
-		"$(gui_py 'import inspect
-src = inspect.getsource(g.Window._run)
-print("var" if "settle(\"brightness\")" in src else "yok")')"
+	# sysfs'e inmemiş bir async yazımdan ÖNCEki durumu okuyordu). Davranış
+	# aşağıda, "_run kuyruktaki son parlaklığı ..." vakalarında sınanıyor.
 
 	# Risk 3: _on_close bekleyen RENK kaydını boşaltıyordu ama parlaklıkta
 	# yalnızca cancel() çağırıyordu; Throttle.cancel() pending'i sessizce atar.
@@ -914,6 +911,119 @@ print("var" if "os.replace" in src and ".tmp" in src else "yok")')"
 		"$(gui_py 'print(g.parse_hex("abc"))')"
 	check "parse_hex '#'lü kısa hex'i kabul eder" "(170, 187, 204)" \
 		"$(gui_py 'print(g.parse_hex("#abc"))')"
+
+	# --- 24 Aralık 2026 taraması ---------------------------------------------
+
+	# Bozuk baytta 'lines = []' deniyordu: tema seçmek dosyanın kalanını siliyordu.
+	printf '# not \xff\nlang=tr\nbaska=1\n' >"$TMP/config/config"
+	gui_py 'g.write_config("theme", "dark")'
+	check "write_config bozuk baytlı dosyada diğer satırları korur" \
+		"$(printf '# not \xff\nlang=tr\nbaska=1\ntheme=dark' | od -An -tx1)" \
+		"$(printf '%s' "$(cat "$TMP/config/config")" | od -An -tx1)"
+	# Okunamayan dosya "boş dosya" değildir: üzerine yazmak içeriği yok eder.
+	if (( EUID != 0 )); then
+		printf 'lang=tr\n' >"$TMP/config/config"; chmod 000 "$TMP/config/config"
+		check "write_config okuyamadığı dosyanın üzerine yazmaz" "False" \
+			"$(gui_py 'print(g.write_config("theme", "dark"))')"
+		chmod 644 "$TMP/config/config"
+		check "okunamayan dosyanın içeriği duruyor" "lang=tr" "$(cat "$TMP/config/config")"
+	fi
+	# os.replace linkin kendisini değiştiriyordu: dotfiles deposundan bağlanan
+	# yapılandırma sessizce kopuyordu.
+	rm -f "$TMP/config/config"; printf 'lang=tr\n' >"$TMP/dotfile"
+	ln -s "$TMP/dotfile" "$TMP/config/config"
+	gui_py 'g.write_config("theme", "dark")'
+	check "write_config sembolik linki koparmaz" "link lang=tr theme=dark" \
+		"$( [[ -L $TMP/config/config ]] && printf 'link ' ; paste -sd' ' "$TMP/dotfile")"
+	rm -f "$TMP/config/config"
+
+	# İki okuyucu aynı satırdan aynı dili çıkarmalı (ARCHITECTURE §8).
+	for line in 'lang=tr        # or: en, auto' 'lang="tr"' "lang='tr'" 'lang=TR' \
+			'  lang = tr  ' 'lang=tr#x' 'lang=# tr' 'lang= # tr' 'lang="tr" # x'; do
+		printf '%s\n' "$line" >"$TMP/config/config"
+		check "CLI ve arayüz aynı dili okur: $line" \
+			"$(env -u RGB_LANG "$RGB" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["lang"])')" \
+			"$(env -u RGB_LANG python3 -c "$GUI_RUN" "$SRC/gui/rgb-gui" 'print(g.resolve_language())')"
+	done
+	rm -f "$TMP/config/config"
+
+	# Terminalden açılan arayüzde 'rgb' tty'yi miras alıp sudo şifresi bekliyor,
+	# senkron çağrı da pencereyi donduruyordu.
+	printf '#!/bin/sh\nreadlink /proc/self/fd/0\n' >"$TMP/gui/rgb_stdin"
+	chmod 755 "$TMP/gui/rgb_stdin"
+	check "Cli.run stdin'i miras vermez" "/dev/null" \
+		"$(RGB_BIN=$TMP/gui/rgb_stdin gui_py 'print(g.Cli().run().strip())' < <(sleep 1))"
+
+	# settle bekleyen parlaklığı atıyordu ve komuttan SONRA çağrılıyordu: 80 seçip
+	# hemen profil yükleyen kullanıcıda donanım 40'ta kalıyordu.
+	# $* ve $GUI_LOG sahte betiğin içinde genişlemeli, burada değil.
+	# shellcheck disable=SC2016
+	printf '#!/bin/sh\nsleep 0.1\necho "$*" >>"$GUI_LOG"\n' >"$TMP/gui/rgb_yavas"
+	chmod 755 "$TMP/gui/rgb_yavas"
+	readonly FAKE_WIN='
+class W:
+    _closed = False
+    _key_commit_source = None
+    def __init__(self):
+        self.cli = g.Cli()
+        spawn = lambda pct: self.cli.spawn(["brightness", str(pct)], False, print, "brightness")
+        self.bri_throttle = g.Throttle(10_000, spawn)
+        self.color_throttle = g.Throttle(10_000, lambda v: None)
+    def refresh(self): pass
+    def _toast(self, m): pass
+    def _current_rgb(self): return (1, 2, 3)
+    def __getattr__(self, n): return getattr(g.Window, n).__get__(self)
+w = W()
+'
+	rm -f "$TMP/gui/log"
+	GUI_LOG=$TMP/gui/log RGB_BIN=$TMP/gui/rgb_yavas gui_py "$FAKE_WIN"'
+w.bri_throttle.push(40)
+w.bri_throttle.fn(80)
+w._run(lambda: w.cli.run("load", "x"))'
+	check "_run kuyruktaki son parlaklığı komuttan önce uygular" \
+		"brightness 40,brightness 80,load x" "$(paste -sd, "$TMP/gui/log")"
+	rm -f "$TMP/gui/log"
+	GUI_LOG=$TMP/gui/log RGB_BIN=$TMP/gui/rgb_yavas gui_py "$FAKE_WIN"'
+w.bri_throttle.push(40)
+w.bri_throttle.push(80)
+w._run(lambda: w.cli.run("load", "x"))'
+	check "_run zamanlayıcıdaki son parlaklığı komuttan önce uygular" \
+		"brightness 40,brightness 80,load x" "$(paste -sd, "$TMP/gui/log")"
+	# Klavye kaydı 300 ms sonra ateşlenip yüklenen profilin üstüne yazmamalı.
+	rm -f "$TMP/gui/log"
+	GUI_LOG=$TMP/gui/log RGB_BIN=$TMP/gui/rgb_yavas gui_py "$FAKE_WIN"'
+w._key_commit_source = g.GLib.timeout_add(60_000, lambda: False)
+w._run(lambda: w.cli.run("load", "x"))
+assert w._key_commit_source is None'
+	check "_run bekleyen klavye kaydını komuttan önce yazar" "1 2 3,load x" \
+		"$(paste -sd, "$TMP/gui/log")"
+
+	# Kaydırıcı kesirli değer üretiyor; aynı yüzde tekrar tekrar komut doğuruyordu.
+	check "aynı yüzde ikinci kez komut doğurmaz" "[45, 46]" \
+		"$(gui_py 'out = []
+class S:
+    def __init__(self, v): self.v = v
+    def get_value(self): return self.v
+class W:
+    _updating = False
+    _bri_last = None
+    class bri_label: set_label = staticmethod(lambda t: None)
+    class bri_throttle: push = staticmethod(out.append)
+for v in (44.8, 45.1, 45.3, 45.9):
+    g.Window._on_brightness_changed(W, S(v))
+print(out)')"
+
+	# Adw.Toast ve StatusPage metni Pango işaretlemesi sayıyor: 'a&b' ve
+	# '<profil-adı>' ayrıştırılamayıp mesajı boş bırakıyordu.
+	check "toast işaretlemeyi kapatır, hata sayfası kaçırır" "var var" \
+		"$(gui_py 'import inspect
+print("var" if "use_markup=False" in inspect.getsource(g.Window._toast) else "yok",
+      "var" if "markup_escape_text" in inspect.getsource(g.Window.refresh) else "yok")')"
+
+	# ToneBar duyuruyordu, çark duyurmuyordu: fareyle seçilen renk AT-SPI'da bayattı.
+	check "çark fareyle de değeri duyurur" "var" \
+		"$(gui_py 'import inspect
+print("var" if "_announce()" in inspect.getsource(g.ColorWheel._set_from_point) else "yok")')"
 fi
 
 reset_led
@@ -945,6 +1055,16 @@ if [[ -p $TMP/state/color ]]; then
 fi
 
 reset_led; check_rc "restore --bekle yazım hatası yakalanır" 1 "$RGB" restore --bekle
+
+# Dizinde yalnızca süzülen dosyalar varken başlık basılıp altı boş kalıyordu.
+reset_led
+ln -s /yok "$TMP/state/profiles/hayalet"
+check "yalnız geçersiz profil varken 'henüz yok' basılır" "1" \
+	"$("$RGB" list | grep -c 'none yet')"
+
+reset_led; check_rc "random geçerli bir renk uygular" 0 "$RGB" random
+check "random tam doygun: bir kanal 255, bir kanal 0" "var" \
+	"$( [[ " $(cat "$TMP/led/multi_intensity") " == *" 255 "* && " $(cat "$TMP/led/multi_intensity") " == *" 0 "* ]] && echo var || echo yok )"
 
 # --- JSON --------------------------------------------------------------------
 
@@ -1197,12 +1317,12 @@ check "kurulan her dosyayı uninstall.sh siliyor" "" "$missing_rm"
 mapfile -t HDR < <(grep -E '^#' "$SRC/install.sh")
 missing_hdr=""
 for p in "${INSTALLED[@]}"; do
-	printf '%s\n' "${HDR[@]}" | grep -qF "$p" && continue
+	grep -qF "$p" < <(printf '%s\n' "${HDR[@]}") && continue
 	# Başlık rgb-{restore,resume}.service diye kısaltıyor; iki yolu da bu tek
 	# satır karşılıyor, düz metin araması onu göremez.
 	base=${p##*/}; stem=${base%%.*}; ext=${base#*.}
-	printf '%s\n' "${HDR[@]}" \
-		| grep -qE "\{[^}]*${stem#rgb-}[^}]*\}\.${ext}" && continue
+	grep -qE "\{[^}]*${stem#rgb-}[^}]*\}\.${ext}" \
+		< <(printf '%s\n' "${HDR[@]}") && continue
 	missing_hdr+="$p "
 done
 check "install.sh başlığı kurduğu her dosyayı sayıyor" "" "$missing_hdr"

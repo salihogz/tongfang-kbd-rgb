@@ -9,7 +9,7 @@ ConditionPathExists=/var/lib/rgb/color
 Type=oneshot
 ExecStart=/usr/local/bin/rgb restore --wait
 # Uyanma yolunda takılan bir ünite tüm 'sleep.target' zincirini bekletiyor.
-# 20 sn, 'restore --wait'in kendi beklemesiyle aynı — geç kalırsa LED zaten yok.
+# 'restore --wait' en çok 10 sn (20 x 0.5) bekliyor; 20 sn ona pay bırakıyor.
 TimeoutStartSec=20
 
 # Gerekçe ve doğrulama rgb-restore.service ile aynı; ProtectKernelTunables bilerek yok.

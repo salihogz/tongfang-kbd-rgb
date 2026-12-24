@@ -132,7 +132,9 @@ done
 getent group video >/dev/null \
 	|| { echo "HATA: 'video' grubu yok. udev kuralı bu gruba izin veriyor." >&2; exit 1; }
 
-if ! lsmod | grep -q '^clevo_wmi'; then
+# Boru değil '< <(...)': 'grep -q' ilk eşleşmede çıkınca soldaki komut SIGPIPE alıyor
+# ve pipefail bunu "bulunamadı" diye raporlayabiliyor (SC2337).
+if ! grep -q '^clevo_wmi' < <(lsmod); then
 	say "clevo_wmi yüklü değil, yükleniyor..."
 	modprobe clevo_wmi || { echo "HATA: modprobe clevo_wmi başarısız. TUXEDO sürücüleri (tuxedo-drivers / tuxedo-drivers-dkms) ve çekirdek başlıkları kurulu mu? Bkz. README, 'Gereksinimler'." >&2; exit 1; }
 fi
@@ -282,7 +284,7 @@ echo "  rgb orange"
 echo "  rgb brightness 60"
 # ${USER-root}: 'set -u' altında USER tanımsızsa script burada ölüyordu. Boş bir
 # ortamdan gelen root kabuklarında (su -c, cron) USER gerçekten yok.
-if ! id -nG "${SUDO_USER:-${USER-root}}" | grep -qw video; then
+if ! grep -qw video < <(id -nG "${SUDO_USER:-${USER-root}}"); then
 	echo
 	echo "UYARI: '${SUDO_USER:-${USER-root}}' kullanıcısı 'video' grubunda değil. Ekle ve yeniden giriş yap:"
 	echo "  sudo usermod -aG video ${SUDO_USER:-${USER-root}}"

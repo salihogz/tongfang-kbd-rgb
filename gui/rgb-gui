@@ -92,6 +92,19 @@ CONFIG_DIR = os.environ.get("RGB_CONFIG_DIR") or os.path.join(
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config")
 
 
+def _clean_value(raw):
+    """Ham değeri bin/rgb'deki config_get ile birebir aynı kurallarla temizler.
+
+    Satır sonu yorumu, tırnak ve büyük harf yalnızca bash tarafında ele alınıyordu:
+    yardım metnindeki 'lang=tr        # or: en, auto' örneğini kopyalayan kullanıcıda
+    komut Türkçe, pencere İngilizce açılıyordu.
+    """
+    value = re.split(r"[ \t\r\v\f]#", raw, maxsplit=1)[0].strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return value.lower()
+
+
 def read_config():
     """'anahtar=değer' -> sözlük. Dosya yoksa ya da okunamıyorsa boş.
 
@@ -99,19 +112,17 @@ def read_config():
     """
     conf = {}
     try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as fh:
+        # surrogateescape: geçersiz bir UTF-8 baytı bin/rgb'yi durdurmuyor (bash
+        # byte'larla çalışır), burada ise bir zamanlar uygulamayı pencere açmadan
+        # öldürüyor, sonra da dosyadaki tüm ayarları yok saydırıyordu.
+        with open(CONFIG_FILE, encoding="utf-8", errors="surrogateescape") as fh:
             for line in fh:
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 key, value = line.split("=", 1)
-                conf[key.strip()] = value.strip()
-    # UnicodeDecodeError da OSError kadar gerçek: dosyada geçersiz bir UTF-8
-    # baytı (bin/rgb'nin sorunsuz okuduğu bir dosya — bash byte'larla çalışır,
-    # decode etmez) burada eskiden yakalanmıyordu ve uygulama pencere açmadan
-    # traceback ile ölüyordu. Docstring'in vaadi ("okuyamamak açmamak için
-    # sebep değil") ikisini de kapsamalı.
-    except (OSError, UnicodeDecodeError):
+                conf[key.strip()] = _clean_value(value)
+    except OSError:
         pass
     return conf
 
@@ -127,15 +138,17 @@ def write_config(key, value):
     yarım yazılmış dosyayı okuyabilirdi; sürükleme sırasında saniyede ~15 'rgb'
     süreci koşuyor, yani pencere dar değil.
     """
+    # Yalnızca "dosya yok" boş başlangıç demektir. Okuma ve çözümleme hataları da
+    # boş sayılıyordu: tek bozuk bayt içeren bir dosyada tema seçmek geri kalan her
+    # satırı siliyordu. surrogateescape baytı aynen geri yazar; okunamayan dosyada
+    # ise dokunmadan False dönüyoruz, çağıran bunu toast ile söylüyor.
     try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as fh:
+        with open(CONFIG_FILE, encoding="utf-8", errors="surrogateescape") as fh:
             lines = fh.read().splitlines()
-    # Aynı korumasız çözümleme read_config'te de vardı: _on_theme_selected
-    # bozuk bayt içeren bir dosyada patlıyor, ayar sessizce kaydedilmiyor ve
-    # 'config_write_failed' toast'ı da hiç çıkmıyordu (çünkü hata write_config'in
-    # İÇİNDE, çağıranın yakalayabildiği yerin dışında oluyordu).
-    except (OSError, UnicodeDecodeError):
+    except FileNotFoundError:
         lines = []
+    except OSError:
+        return False
 
     out, replaced = [], False
     for line in lines:
@@ -158,10 +171,13 @@ def write_config(key, value):
 
     try:
         os.makedirs(CONFIG_DIR, exist_ok=True)
-        tmp = CONFIG_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        # Linkin hedefine yaz: os.replace linkin kendisini düz dosyayla değiştirip
+        # dotfiles deposundan bağlanan yapılandırmayı sessizce koparıyordu.
+        target = os.path.realpath(CONFIG_FILE)
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as fh:
             fh.write("\n".join(out) + "\n")
-        os.replace(tmp, CONFIG_FILE)
+        os.replace(tmp, target)
         return True
     except OSError:
         return False
@@ -565,6 +581,10 @@ class Cli:
         try:
             p = subprocess.run(
                 [self.path, *args],
+                # tty'yi miras verme: LED'e yazma izni yokken 'rgb' stdin'i terminal
+                # görünce sudo'ya düşüyor ve pencere, arkadaki terminalde beklenen
+                # şifre girilene kadar donuyordu. spawn() stdin'i zaten bağlamıyor.
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -664,18 +684,22 @@ class Cli:
     def settle(self, key):
         """Kalıcı yazımdan ÖNCE çağrılır: o anahtardaki önizlemeyi bitir.
 
-        Bekleyeni atıyoruz (son sözü çağıran söyleyecek), uçanı bekliyoruz.
+        Bekleyeni kuyruktan alıyoruz (son sözü çağıran söyleyecek), uçanı bekliyoruz.
+        Alınan argümanlar döndürülüyor (yoksa None): aynı değeri kendisi yazmayacak
+        olan çağıran onu uygulamak zorunda, yoksa kullanıcının son seçimi kaybolur
+        (bkz. Window._flush_throttle).
         Bloklama süresi bir 'rgb' çalışması kadar — ölçülen 2.1 ms, yani
         bırakma anında görünmez. Beklemeden kalıcı değeri yazmak, yukarıdaki
         t=143 senaryosunu açık bırakırdı.
         """
-        self._queued.pop(key, None)
+        queued = self._queued.pop(key, None)
         proc = self._inflight.get(key)
         if proc is not None:
             try:
                 proc.wait(None)
             except GLib.Error:
                 pass
+        return queued[0] if queued is not None else None
 
 
 class Throttle:
@@ -950,6 +974,7 @@ class ColorWheel(Gtk.DrawingArea):
         dy = y - oy - center
         self.hue = (math.atan2(dy, dx) / (2 * math.pi)) % 1.0
         self.sat = clamp(math.hypot(dx, dy) / r_max, 0.0, 1.0)
+        self._announce()
         self.queue_draw()
         self.on_change()
 
@@ -1144,6 +1169,7 @@ class Window(Adw.ApplicationWindow):
         self._toast_obj = None
         self._toast_msg = None
         self._bri_touch = 0
+        self._bri_last = None
         self._key_commit_source = None
         self._profiles_sig = None
         self._prefs = None
@@ -1411,7 +1437,8 @@ class Window(Adw.ApplicationWindow):
                 # aynı: kurulu 'rgb' deponun gerisinde kalmış ve farklı bir şema
                 # basıyor. Aynı eylemi öner, teknik ayrıntıyı parantezde bırak.
                 msg = _("bad_schema", type(e).__name__, e)
-            self.error_page.set_description(msg)
+            # Açıklama Pango işaretlemesi sayılıyor; '<' içeren bir hata boş çıkardı.
+            self.error_page.set_description(GLib.markup_escape_text(msg))
             self.stack.set_visible_child_name("error")
 
     def _apply_status(self, status):
@@ -1431,6 +1458,7 @@ class Window(Adw.ApplicationWindow):
                 self.tonebar.set_pos(pos)
 
             self._update_readout(rgb)
+            self._bri_last = status["brightness"]["pct"]
             self.bri_scale.set_value(status["brightness"]["pct"])
             self.bri_label.set_label(_("pct", status["brightness"]["pct"]))
             self._fill_profiles(status["profiles"])
@@ -1535,6 +1563,7 @@ class Window(Adw.ApplicationWindow):
         # Bırakma anı: bekleyen ara adımı at ve rengi RGB_NO_SAVE olmadan bir kez
         # daha uygula. Kalıcı kayıt (ve gerekiyorsa lambayı otomatik açma) burada
         # olur; sürükleme boyunca hiçbir şey diske yazılmaz.
+        self._cancel_key_commit()
         self.color_throttle.cancel()
         # Uçandaki önizleme bitmeden kalıcı değeri yazma: sıra ters dönerse LED
         # eski adımda kalıp durum dosyası yeniye geçiyor (bkz. Cli.spawn).
@@ -1569,6 +1598,11 @@ class Window(Adw.ApplicationWindow):
             return
         pct = int(round(scale.get_value()))
         self._bri_touch = GLib.get_monotonic_time()
+        # Kaydırıcı kesirli değer üretiyor (draw_value kapalıyken yuvarlamıyor);
+        # aynı yüzdeye düşen her piksel boşuna bir 'rgb' süreci doğuruyordu.
+        if pct == self._bri_last:
+            return
+        self._bri_last = pct
         self.bri_label.set_label(_("pct", pct))
         self.bri_throttle.push(pct)
 
@@ -1719,27 +1753,47 @@ class Window(Adw.ApplicationWindow):
 
     def _run(self, fn):
         """Senkron komut + ardından yenile. Hata olursa toast, arayüz ayakta kalır."""
+        self._flush_pending()
         try:
             fn()
         except CliError as e:
             self._toast(str(e))
             return False
         warning = self.cli.last_warning
-        # refresh() senkron bir 'rgb status --json' okuyor. Parlaklık kaydırıcısı
-        # sürüklenirken kuyruktaki/uçan async yazım henüz sysfs'e inmemişse
-        # refresh() eski değeri okur, kaydırıcı görünürde geri sıçrar — ve
-        # UPower'ın gerçek değişiklik sinyali BRI_ECHO_GUARD_US penceresinde
-        # yutulduğu için kendiliğinden düzelmiyordu. settle yalnızca "color" için
-        # çağrılıyordu (drag bırakma, pencere kapanışı); _run HER eylemden
-        # (hazır renk, profil yükleme, ...) sonra çağrıldığı için "brightness"
-        # tarafının aynı sınıf yarışına da kapalı olmalı.
-        self.cli.settle("brightness")
         self.refresh()
         # refresh'ten SONRA: hata sayfasına düştüysek toast anlamsız olurdu, ama
         # normal durumda uyarı en son söylenen şey olsun.
         if warning:
             self._toast(warning.splitlines()[0].removeprefix("rgb: "))
         return True
+
+    def _cancel_key_commit(self):
+        if self._key_commit_source is not None:
+            GLib.source_remove(self._key_commit_source)
+            self._key_commit_source = None
+
+    def _flush_pending(self):
+        """Yeni bir eylemden ÖNCE bekleyen renk ve parlaklığı sırayla uygula.
+
+        Sonra yapılınca iki şey bozuluyordu: refresh() henüz inmemiş parlaklığı
+        okuyup kaydırıcıyı geri sıçratıyor (UPower yankısı BRI_ECHO_GUARD_US içinde
+        yutulduğundan düzelmiyor), ve gecikmiş yazım az önce yüklenen profilin
+        üstüne biniyordu. Bekleyeni atmak da çözüm değil: 80 seçip hemen profil
+        kaydeden kullanıcının profiline 40 yazılıyordu.
+        """
+        if self._key_commit_source is not None:
+            self._cancel_key_commit()
+            self.color_throttle.cancel()
+            self.cli.settle("color")
+            try:
+                self.cli.run(*[str(c) for c in self._current_rgb()])
+            except CliError:
+                pass  # aynı sebeple asıl komut da patlar, toast'ı o gösterir
+        self._flush_throttle(
+            self.bri_throttle,
+            "brightness",
+            lambda pct: self.cli.run("brightness", str(pct)),
+        )
 
     def _preview_error(self, message):
         # Önizleme adımı patladıysa sonraki adımlar da patlar (LED kayboldu, izin
@@ -1760,7 +1814,9 @@ class Window(Adw.ApplicationWindow):
         # hale geliyordu.
         if self._toast_obj is not None and message == self._toast_msg:
             return
-        toast = Adw.Toast(title=message, timeout=4)
+        # use_markup=False: 'a&b' ya da '<profil-adı>' geçersiz işaretleme sayılıp
+        # mesajı bozuyordu; toast'a giden hiçbir metin işaretleme taşımıyor.
+        toast = Adw.Toast(title=message, timeout=4, use_markup=False)
         toast.connect("dismissed", self._on_toast_dismissed)
         self._toast_obj, self._toast_msg = toast, message
         self.toasts.add_toast(toast)
@@ -1806,6 +1862,7 @@ class Window(Adw.ApplicationWindow):
         pct = round(raw * 100 / self._max_brightness)
         self._updating = True
         try:
+            self._bri_last = pct
             self.bri_scale.set_value(pct)
             self.bri_label.set_label(_("pct", pct))
         finally:
@@ -1860,20 +1917,22 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def _flush_throttle(self, throttle, key, apply_fn):
-        """Zamanlayıcıda bekleyen SON değeri, atmadan önce bir kez uygula.
+        """Zamanlayıcıda ya da süreç kuyruğunda bekleyen SON değeri uygula.
 
-        `pending` yoksa (zaten bir _fire() ile işlenmiş ya da hiç sürüklenmemiş)
+        Zamanlayıcıdaki değer kuyruktakinden yenidir, ikisi de varsa o kazanır.
+        Hiçbiri yoksa (zaten bir _fire() ile işlenmiş ya da hiç sürüklenmemiş)
         `apply_fn` hiç çağrılmıyor — bu da yukarıdaki klavye-kaynaklı yolun
         (zaten kendi kalıcı yazımını yapmış) burada tekrar yazmasını önlüyor:
         o yol zaten `throttle.cancel()` çağırdığı için `pending` orada `None`.
         """
         pending = throttle.pending
         throttle.cancel()
-        if pending is None:
-            return
-        self.cli.settle(key)
+        queued = self.cli.settle(key)
         try:
-            apply_fn(pending)
+            if pending is not None:
+                apply_fn(pending)
+            elif queued is not None:
+                self.cli.run(*queued)
         except CliError:
             pass
 
