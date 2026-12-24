@@ -1020,6 +1020,12 @@ print(out)')"
 print("var" if "use_markup=False" in inspect.getsource(g.Window._toast) else "yok",
       "var" if "markup_escape_text" in inspect.getsource(g.Window.refresh) else "yok")')"
 
+	# Adsız kaydırıcı/girdi ekran okuyucuda yalnızca "kaydırıcı", "metin" diye okunur.
+	check "kaydırıcı ve girdilerin erişilebilir adı var" "[]" \
+		"$(gui_py 'src = open(sys.argv[1], encoding="utf-8").read()
+want = {"bri_scale": "brightness_heading", "hex_entry": "hex_label", "profile_entry": "profile_name"}
+print([w for w, k in want.items() if "set_accessible_label(self.%s, _(\"%s\"))" % (w, k) not in src])')"
+
 	# ToneBar duyuruyordu, çark duyurmuyordu: fareyle seçilen renk AT-SPI'da bayattı.
 	check "çark fareyle de değeri duyurur" "var" \
 		"$(gui_py 'import inspect

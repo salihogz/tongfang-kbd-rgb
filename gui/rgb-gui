@@ -289,6 +289,7 @@ TEXTS = {
         "tone_center": "selected tone",
         "light": "light",
         "dark": "dark",
+        "hex_label": "Color code",
         "hex_tooltip": "#ff7b1e, ff7b1e or #f70 — apply with Enter",
         # Yüzde işaretinin yeri dile göre değişiyor. Dört yerde '"%%%d" % pct' diye
         # sabitlenmişti: İngilizce pencerede '%70' yazıyordu, üstelik aynı anda CLI
@@ -359,6 +360,7 @@ TEXTS = {
         "tone_center": "seçilen ton",
         "light": "açık",
         "dark": "koyu",
+        "hex_label": "Renk kodu",
         "hex_tooltip": "#ff7b1e, ff7b1e veya #f70 — Enter ile uygula",
         "pct": "%%%d",
         "brightness_heading": "Lamba parlaklığı (GNOME ile ortak)",
@@ -487,6 +489,16 @@ def parse_hex(text):
     if len(h) == 3 and t.startswith("#"):
         return tuple(int(c * 2, 16) for c in h)
     return None
+
+
+def set_accessible_label(widget, text):
+    """Ekran okuyucunun okuyacağı ad.
+
+    Görünen başlıklar ayrı birer Gtk.Label ve kontrole bağlı değil; ipucu ve
+    yer tutucu metin de ad yerine geçmiyor. Adsız kaydırıcı yalnızca "kaydırıcı"
+    diye okunuyordu.
+    """
+    widget.update_property([Gtk.AccessibleProperty.LABEL], [text])
 
 
 def rounded_rect(cr, x, y, w, h, r):
@@ -1297,6 +1309,7 @@ class Window(Adw.ApplicationWindow):
 
         self.hex_entry = Gtk.Entry(max_length=9, width_chars=9, xalign=0.5)
         self.hex_entry.set_tooltip_text(_("hex_tooltip"))
+        set_accessible_label(self.hex_entry, _("hex_label"))
         self.hex_entry.connect("activate", self._on_hex_activate)
         # Enter'a basmadan başka yere geçilirse yazılan metin eskiden bir sonraki
         # refresh()'e kadar öylece duruyor, sonra sessizce kayboluyordu: kullanıcı
@@ -1328,6 +1341,7 @@ class Window(Adw.ApplicationWindow):
         self.bri_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.bri_scale.set_hexpand(True)
         self.bri_scale.set_draw_value(False)
+        set_accessible_label(self.bri_scale, _("brightness_heading"))
         self.bri_scale.connect("value-changed", self._on_brightness_changed)
 
         # Başlangıç etiketi de katalogdan: ilk refresh()'e kadar görünen bu değer
@@ -1395,6 +1409,7 @@ class Window(Adw.ApplicationWindow):
         self.profile_entry = Gtk.Entry(
             placeholder_text=_("profile_name"), hexpand=True
         )
+        set_accessible_label(self.profile_entry, _("profile_name"))
         self.profile_entry.connect("activate", lambda _e: self._save_profile())
         save_btn = Gtk.Button(label=_("save"))
         save_btn.add_css_class("suggested-action")
