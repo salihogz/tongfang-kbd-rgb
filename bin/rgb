@@ -44,7 +44,7 @@ readonly LOCALE_HINT
 # seçiliyor, o yüzden bu satır iki dilli çıktıyı bozmuyor.
 export LC_ALL=C
 
-readonly VERSION=1.3.0
+readonly VERSION=1.3.1
 readonly PROG=${0##*/}
 # Mesaj katalogundaki metinler printf biçim dizesi olarak kullanılıyor ve içlerinde
 # program adı geçiyor. Script 'r%gb' gibi bir adla çağrılırsa ham $PROG biçim

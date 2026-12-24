@@ -1103,7 +1103,7 @@ check "kontrol karakterli LED yolu geçerli JSON verir" "ok" \
 		| python3 -c 'import json,sys; json.load(sys.stdin); print("ok")' 2>/dev/null)"
 
 reset_led
-check "JSON sürüm alanı taşır" "1.3.0" \
+check "JSON sürüm alanı taşır" "1.3.1" \
 	"$("$RGB" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
 
 # --- Tur A: dış inceleme bulguları --------------------------------------------

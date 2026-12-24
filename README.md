@@ -63,6 +63,22 @@ the `rgb` CLI has no such requirement and works everywhere.
 runit). The `rgb` CLI itself still works there by hand, but boot/resume colour
 restore relies on systemd units and the install script will not run.
 
+## Quick start
+
+```bash
+git clone https://github.com/salihogz/tongfang-kbd-rgb.git && cd tongfang-kbd-rgb
+sudo ./install.sh          # checks dependencies first, safe to run again
+
+rgb orange                 # named color, '#ff7b1e' or 255 120 30
+rgb brightness 60
+rgb save gaming            # then: rgb load gaming
+rgb-gui                    # optional GTK4 app
+```
+
+The color is restored after boot and resume. `rgb help` lists every command; output
+is in English unless your system locale is Turkish. The installer's own messages are
+in Turkish. To remove: `sudo ./uninstall.sh` (`--purge` also deletes saved profiles).
+
 ## When you need this
 
 Symptoms this tool exists to fix, in the order people usually hit them:
@@ -106,7 +122,7 @@ rejected: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 Tongfang GM5TG0O tabanlı laptopların (Monster Abra A5 V17.3 ve akrabaları) klavye RGB
 aydınlatmasını Linux'ta kontrol eden küçük bir CLI — ve isteğe bağlı bir GTK4 arayüzü.
 CLI paket bağımlılığı istemez: bash, udev, systemd. (Çalışırken yalnızca coreutils'ten
-`sort`/`od`/`tr`/`mkdir`/`chmod`/`rm`/`sleep`/`cat`/`tee` ve — varsa — glib'in `gdbus`'ını kullanır.
+`sort`/`mkdir`/`chmod`/`rm`/`sleep`/`cat`/`tee` ve — varsa — glib'in `gdbus`'ını kullanır.
 `gdbus` yoksa parlaklık sysfs'e yazılarak ayarlanır, sadece GNOME kaydırıcısı senkron kalmaz.)
 
 Kernel'in `/sys/class/leds/rgb:kbd_backlight` arayüzünü kullanır; ACPI/EC register'larına
@@ -248,7 +264,8 @@ terminalden `rgb-gui`.
 - Çarkı sürüklerken klavye canlı takip eder. Ara adımlar diske yazılmaz; kalıcı kayıt
   yalnızca fareyi bıraktığında olur.
 - Fare şart değil: Tab ile çarka ya da ton çubuğuna geç, ok tuşlarıyla ayarla
-  (Shift ile büyük adım). Çarkta sol/sağ ton, yukarı/aşağı doygunluk.
+  (Shift ile büyük adım). Çarkta sol/sağ ton, yukarı/aşağı doygunluk. Çark, ton
+  çubuğu, parlaklık kaydırıcısı ve giriş kutuları ekran okuyucuya adlarını bildirir.
 - Arayüz sysfs'e kendisi yazmaz, her eylemde `rgb` komutunu çalıştırır. Bu yüzden
   CLI'daki doğrulama ve kurallar arayüzde de aynen geçerlidir.
 - Sağ üstteki **☰** menüsünde dil ve tema var — bkz. [Dil ve tema](#dil-ve-tema).
